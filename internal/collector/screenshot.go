@@ -38,6 +38,8 @@ func CaptureScreenshot(ctx context.Context, targetURL string, outDir string, hos
 	defer cancel()
 	cmd := exec.CommandContext(runCtx, browser,
 		"--headless=new",
+		"--no-sandbox",
+		"--disable-dev-shm-usage",
 		"--disable-gpu",
 		"--no-first-run",
 		"--no-default-browser-check",
@@ -102,13 +104,18 @@ func findBrowser() string {
 		`C:\Program Files\Microsoft\Edge\Application\msedge.exe`,
 		`C:\Program Files\Google\Chrome\Application\chrome.exe`,
 		`C:\Program Files (x86)\Google\Chrome\Application\chrome.exe`,
+		"/usr/bin/google-chrome",
+		"/usr/bin/google-chrome-stable",
+		"/usr/bin/chromium",
+		"/usr/bin/chromium-browser",
+		"/snap/bin/chromium",
 	}
 	for _, p := range candidates {
 		if _, err := os.Stat(p); err == nil {
 			return p
 		}
 	}
-	for _, name := range []string{"msedge", "chrome", "google-chrome", "chromium"} {
+	for _, name := range []string{"msedge", "chrome", "google-chrome", "google-chrome-stable", "chromium", "chromium-browser"} {
 		if p, err := exec.LookPath(name); err == nil {
 			return p
 		}
