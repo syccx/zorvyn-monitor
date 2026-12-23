@@ -113,6 +113,7 @@ func (s *Store) migrate() error {
 	_, _ = s.db.Exec(`ALTER TABLE assets ADD COLUMN favicon_hash TEXT DEFAULT ''`)
 	_, _ = s.db.Exec(`ALTER TABLE assets ADD COLUMN cert_issues TEXT DEFAULT ''`)
 	_, _ = s.db.Exec(`ALTER TABLE assets ADD COLUMN ignored INTEGER DEFAULT 0`)
+	_, _ = s.db.Exec(`ALTER TABLE assets ADD COLUMN test_status TEXT DEFAULT ''`)
 	_, _ = s.db.Exec(`ALTER TABLE assets ADD COLUMN notes TEXT DEFAULT ''`)
 	_, _ = s.db.Exec(`ALTER TABLE targets ADD COLUMN category TEXT DEFAULT 'general'`)
 	_, _ = s.db.Exec(`ALTER TABLE targets ADD COLUMN edu_type TEXT DEFAULT ''`)
@@ -219,7 +220,7 @@ func (s *Store) UpdateTargetScanTime(id int64, t time.Time) error {
 }
 
 func (s *Store) GetAssetsByTarget(targetID int64) ([]model.Asset, error) {
-	query := `SELECT id, target_id, host, ips, cname, txt_records, is_cdn, scheme, status_code, title, server, tech_stack, content_length, dom_hash, favicon_hash, cert_issuer, cert_sans, cert_issues, cert_not_after, online, starred, ignored, notes, dangling_cname, screenshot, first_seen_at, last_seen_at FROM assets`
+	query := `SELECT id, target_id, host, ips, cname, txt_records, is_cdn, scheme, status_code, title, server, tech_stack, content_length, dom_hash, favicon_hash, cert_issuer, cert_sans, cert_issues, cert_not_after, online, starred, ignored, test_status, notes, dangling_cname, screenshot, first_seen_at, last_seen_at FROM assets`
 	var rows *sql.Rows
 	var err error
 	if targetID > 0 {
@@ -236,7 +237,7 @@ func (s *Store) GetAssetsByTarget(targetID int64) ([]model.Asset, error) {
 	for rows.Next() {
 		var a model.Asset
 		var isCDN, online, starred, ignored int
-		if err := rows.Scan(&a.ID, &a.TargetID, &a.Host, &a.IPs, &a.CNAME, &a.TXTRecords, &isCDN, &a.Scheme, &a.StatusCode, &a.Title, &a.Server, &a.TechStack, &a.ContentLength, &a.DOMHash, &a.FaviconHash, &a.CertIssuer, &a.CertSANs, &a.CertIssues, &a.CertNotAfter, &online, &starred, &ignored, &a.Notes, &a.DanglingCNAME, &a.Screenshot, &a.FirstSeenAt, &a.LastSeenAt); err != nil {
+		if err := rows.Scan(&a.ID, &a.TargetID, &a.Host, &a.IPs, &a.CNAME, &a.TXTRecords, &isCDN, &a.Scheme, &a.StatusCode, &a.Title, &a.Server, &a.TechStack, &a.ContentLength, &a.DOMHash, &a.FaviconHash, &a.CertIssuer, &a.CertSANs, &a.CertIssues, &a.CertNotAfter, &online, &starred, &ignored, &a.TestStatus, &a.Notes, &a.DanglingCNAME, &a.Screenshot, &a.FirstSeenAt, &a.LastSeenAt); err != nil {
 			return nil, err
 		}
 		a.IsCDN = isCDN == 1
@@ -251,8 +252,8 @@ func (s *Store) GetAssetsByTarget(targetID int64) ([]model.Asset, error) {
 func (s *Store) GetAssetByID(id int64) (*model.Asset, error) {
 	var a model.Asset
 	var isCDN, online, starred, ignored int
-	err := s.db.QueryRow(`SELECT id, target_id, host, ips, cname, txt_records, is_cdn, scheme, status_code, title, server, tech_stack, content_length, dom_hash, favicon_hash, cert_issuer, cert_sans, cert_issues, cert_not_after, online, starred, ignored, notes, dangling_cname, screenshot, first_seen_at, last_seen_at FROM assets WHERE id = ?`, id).
-		Scan(&a.ID, &a.TargetID, &a.Host, &a.IPs, &a.CNAME, &a.TXTRecords, &isCDN, &a.Scheme, &a.StatusCode, &a.Title, &a.Server, &a.TechStack, &a.ContentLength, &a.DOMHash, &a.FaviconHash, &a.CertIssuer, &a.CertSANs, &a.CertIssues, &a.CertNotAfter, &online, &starred, &ignored, &a.Notes, &a.DanglingCNAME, &a.Screenshot, &a.FirstSeenAt, &a.LastSeenAt)
+	err := s.db.QueryRow(`SELECT id, target_id, host, ips, cname, txt_records, is_cdn, scheme, status_code, title, server, tech_stack, content_length, dom_hash, favicon_hash, cert_issuer, cert_sans, cert_issues, cert_not_after, online, starred, ignored, test_status, notes, dangling_cname, screenshot, first_seen_at, last_seen_at FROM assets WHERE id = ?`, id).
+		Scan(&a.ID, &a.TargetID, &a.Host, &a.IPs, &a.CNAME, &a.TXTRecords, &isCDN, &a.Scheme, &a.StatusCode, &a.Title, &a.Server, &a.TechStack, &a.ContentLength, &a.DOMHash, &a.FaviconHash, &a.CertIssuer, &a.CertSANs, &a.CertIssues, &a.CertNotAfter, &online, &starred, &ignored, &a.TestStatus, &a.Notes, &a.DanglingCNAME, &a.Screenshot, &a.FirstSeenAt, &a.LastSeenAt)
 	if err != nil {
 		return nil, err
 	}
@@ -279,6 +280,47 @@ func (s *Store) ToggleAssetIgnore(id int64) (bool, error) {
 func (s *Store) UpdateAssetNotes(id int64, notes string) error {
 	_, err := s.db.Exec(`UPDATE assets SET notes = ? WHERE id = ?`, notes, id)
 	return err
+}
+
+func (s *Store) UpdateAssetTestStatus(id int64, testStatus string, notes *string) error {
+	if notes != nil {
+		_, err := s.db.Exec(`UPDATE assets SET test_status = ?, notes = ? WHERE id = ?`, testStatus, *notes, id)
+		return err
+	}
+	_, err := s.db.Exec(`UPDATE assets SET test_status = ? WHERE id = ?`, testStatus, id)
+	return err
+}
+
+func (s *Store) GlobalSearchAssets(q string, limit int) ([]model.Asset, error) {
+	if limit <= 0 || limit > 100 {
+		limit = 30
+	}
+	like := "%" + q + "%"
+	rows, err := s.db.Query(`
+		SELECT id, target_id, host, ips, cname, txt_records, is_cdn, scheme, status_code, title, server, tech_stack, content_length, dom_hash, favicon_hash, cert_issuer, cert_sans, cert_issues, cert_not_after, online, starred, ignored, test_status, notes, dangling_cname, screenshot, first_seen_at, last_seen_at
+		FROM assets
+		WHERE host LIKE ? OR title LIKE ? OR ips LIKE ? OR notes LIKE ?
+		ORDER BY CASE WHEN host = ? THEN 0 WHEN host LIKE ? THEN 1 ELSE 2 END, online DESC, starred DESC, host ASC
+		LIMIT ?
+	`, like, like, like, like, q, q+"%", limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var list []model.Asset
+	for rows.Next() {
+		var a model.Asset
+		var isCDN, online, starred, ignored int
+		if err := rows.Scan(&a.ID, &a.TargetID, &a.Host, &a.IPs, &a.CNAME, &a.TXTRecords, &isCDN, &a.Scheme, &a.StatusCode, &a.Title, &a.Server, &a.TechStack, &a.ContentLength, &a.DOMHash, &a.FaviconHash, &a.CertIssuer, &a.CertSANs, &a.CertIssues, &a.CertNotAfter, &online, &starred, &ignored, &a.TestStatus, &a.Notes, &a.DanglingCNAME, &a.Screenshot, &a.FirstSeenAt, &a.LastSeenAt); err != nil {
+			return nil, err
+		}
+		a.IsCDN = isCDN == 1
+		a.Online = online == 1
+		a.Starred = starred == 1
+		a.Ignored = ignored == 1
+		list = append(list, a)
+	}
+	return list, nil
 }
 
 func (s *Store) CleanupOldEvents(days int) (int64, error) {

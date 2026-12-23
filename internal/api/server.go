@@ -43,8 +43,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/targets/{id}/scan", s.handleTriggerScan)
 	mux.HandleFunc("POST /api/webhook/test", s.handleTestWebhook)
 	mux.HandleFunc("GET /api/assets", s.handleListAssets)
+	mux.HandleFunc("GET /api/search", s.handleGlobalSearch)
 	mux.HandleFunc("POST /api/assets/{id}/star", s.handleToggleStar)
 	mux.HandleFunc("POST /api/assets/{id}/ignore", s.handleToggleIgnore)
+	mux.HandleFunc("POST /api/assets/{id}/test-status", s.handleUpdateTestStatus)
 	mux.HandleFunc("PUT /api/assets/{id}/notes", s.handleUpdateNotes)
 	mux.HandleFunc("POST /api/assets/{id}/screenshot", s.handleCaptureScreenshot)
 	mux.HandleFunc("GET /api/assets/{host}/events", s.handleAssetEvents)
@@ -335,6 +337,57 @@ func (s *Server) handleUpdateNotes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, map[string]string{"status": "saved"})
+}
+
+func (s *Server) handleUpdateTestStatus(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeErr(w, 400, "invalid id")
+		return
+	}
+	var body struct {
+		TestStatus string  `json:"test_status"`
+		Notes      *string `json:"notes"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, 400, "invalid JSON")
+		return
+	}
+	switch body.TestStatus {
+	case "", "tested_safe", "tested_vuln", "retest":
+	default:
+		writeErr(w, 400, "invalid test_status")
+		return
+	}
+	if body.Notes != nil {
+		trimmed := strings.TrimSpace(*body.Notes)
+		body.Notes = &trimmed
+	}
+	if err := s.store.UpdateAssetTestStatus(id, body.TestStatus, body.Notes); err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]string{"test_status": body.TestStatus})
+}
+
+func (s *Server) handleGlobalSearch(w http.ResponseWriter, r *http.Request) {
+	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	if q == "" {
+		writeJSON(w, 200, map[string]any{"assets": []model.Asset{}})
+		return
+	}
+	list, err := s.store.GlobalSearchAssets(q, 30)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	for i := range list {
+		collector.ClassifyEdgeAsset(&list[i])
+	}
+	if list == nil {
+		list = []model.Asset{}
+	}
+	writeJSON(w, 200, map[string]any{"assets": list})
 }
 
 func (s *Server) handleCleanup(w http.ResponseWriter, r *http.Request) {

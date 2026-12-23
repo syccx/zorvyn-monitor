@@ -42,6 +42,7 @@ type Asset struct {
 	Online        bool       `json:"online"`
 	Starred       bool       `json:"starred"`
 	Ignored       bool       `json:"ignored"`
+	TestStatus    string     `json:"test_status"`    // "" | tested_safe | tested_vuln | retest
 	Notes         string     `json:"notes"`
 	DanglingCNAME string     `json:"dangling_cname"`
 	Screenshot    string     `json:"screenshot"`

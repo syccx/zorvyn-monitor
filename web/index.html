@@ -103,6 +103,45 @@
           </select>
         </div>
 
+        <!-- Global Cross-Target Domain Search -->
+        <div class="relative flex-1 max-w-md hidden md:block">
+          <div class="relative flex items-center">
+            <svg class="w-4 h-4 text-zinc-400 absolute left-3 pointer-events-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+            <input ref="globalSearchInput" v-model="globalQuery" @input="runGlobalSearch" @focus="globalSearchOpen = true"
+              placeholder="全局搜索任意域名 / IP / 标题 / 备注 (Ctrl+K)..."
+              class="w-full pl-9 pr-14 py-1.5 text-xs rounded-lg bg-[#14161D] border border-white/10 hover:border-white/20 focus:border-emerald-400 text-white placeholder-zinc-400 focus:outline-none transition" />
+            <button v-if="globalQuery" @click="globalQuery = ''; globalResults = []; globalSearchOpen = false" class="absolute right-2.5 text-xs text-zinc-400 hover:text-white cursor-pointer">✕</button>
+          </div>
+          <div v-if="globalSearchOpen && globalQuery.trim()" class="fixed inset-0 z-30" @click="globalSearchOpen = false"></div>
+          <div v-if="globalSearchOpen && globalQuery.trim()"
+            class="absolute left-0 right-0 top-full mt-2 z-40 bg-[#12141B] border border-white/15 rounded-xl shadow-2xl max-h-[70vh] overflow-y-auto divide-y divider">
+            <div class="px-3.5 py-2 text-xs text-zinc-400 flex items-center justify-between bg-white/[0.02]">
+              <span>全局跨目标检索结果（{{ globalSearching ? '搜索中...' : globalResults.length + ' 条' }}）</span>
+              <span class="font-mono text-zinc-500">Esc 关闭</span>
+            </div>
+            <div v-if="!globalSearching && globalResults.length === 0" class="px-4 py-6 text-center text-xs text-zinc-400">
+              未在任何授权目标下找到匹配「{{ globalQuery }}」的资产
+            </div>
+            <div v-for="a in globalResults" :key="a.id" @click="pickGlobalResult(a)"
+              class="px-3.5 py-2.5 hover:bg-emerald-500/[0.08] cursor-pointer flex items-center justify-between gap-3 transition">
+              <div class="min-w-0 flex-1">
+                <div class="flex items-center gap-2 min-w-0">
+                  <span class="px-1.5 py-0.5 text-xs rounded bg-white/[0.08] text-zinc-200 shrink-0">{{ targetNameMap[a.target_id] || '目标#' + a.target_id }}</span>
+                  <span class="font-mono text-xs text-emerald-400 font-medium truncate">{{ a.host }}</span>
+                  <span v-if="a.test_status" :class="testStatusMeta(a.test_status).cls" class="px-1.5 py-0.5 text-xs rounded shrink-0">{{ testStatusMeta(a.test_status).label }}</span>
+                </div>
+                <div class="flex items-center gap-2 mt-1 text-xs text-zinc-300 truncate">
+                  <span v-if="a.online" :class="statusClass(a.status_code)" class="px-1.5 py-0.5 rounded font-mono shrink-0">{{ a.status_code }}</span>
+                  <span v-else class="text-zinc-500 shrink-0">离线</span>
+                  <span class="truncate">{{ cleanTitle(a.title) || '-' }}</span>
+                  <span v-if="a.notes" class="text-amber-300/90 truncate shrink-0">· 📝 {{ a.notes }}</span>
+                </div>
+              </div>
+              <a :href="(a.scheme || 'https') + '://' + a.host" target="_blank" rel="noopener" @click.stop class="text-xs text-emerald-400 hover:underline shrink-0">↗</a>
+            </div>
+          </div>
+        </div>
+
         <div class="flex items-center gap-3 shrink-0">
           <span class="hidden lg:inline-flex items-center gap-1.5 text-xs text-zinc-300 font-mono bg-white/[0.04] border border-white/[0.07] px-2.5 py-1 rounded-full">
             <span class="w-1.5 h-1.5 rounded-full" :class="isAnyScanning ? 'bg-emerald-400 animate-pulse' : 'bg-zinc-400'"></span>
@@ -334,6 +373,13 @@
               <option value="4xx">4xx</option>
               <option value="5xx">5xx</option>
             </select>
+            <select v-model="assetTestFilter" @change="assetPage = 1" class="px-3 py-1.5 text-sm rounded-lg bg-black/40 border border-white/10 text-zinc-100 cursor-pointer focus:outline-none focus:border-emerald-400">
+              <option value="all">全部测试状态</option>
+              <option value="untested">仅看未测试</option>
+              <option value="tested_safe">✓ 已测·无漏洞</option>
+              <option value="tested_vuln">! 已测·有发现</option>
+              <option value="retest">↻ 待复测</option>
+            </select>
             <label class="flex items-center gap-2 text-xs text-zinc-200 cursor-pointer px-3 py-1.5 rounded-lg bg-black/40 border border-white/10">
               <input type="checkbox" v-model="foldDuplicates" @change="assetPage = 1" class="accent-emerald-500 cursor-pointer" />
               <span>折叠重复拦截页</span>
@@ -357,11 +403,12 @@
             <table class="w-full table-fixed text-sm text-left">
               <thead class="bg-white/[0.03] text-zinc-300 text-xs uppercase tracking-wider border-b divider">
                 <tr>
-                  <th class="px-4 py-3 w-[28%]">Host</th>
+                  <th class="px-4 py-3 w-[30%]">Host / 测试标记</th>
                   <th class="px-3 py-3 w-[7%]">状态</th>
-                  <th class="px-3 py-3 w-[35%]">标题与指纹</th>
-                  <th class="px-3 py-3 w-[18%]">IP / CDN</th>
-                  <th class="px-3 py-3 w-[12%]">证书到期</th>
+                  <th class="px-3 py-3 w-[30%]">标题 / 备注 / 指纹</th>
+                  <th class="px-3 py-3 w-[16%]">IP / CDN</th>
+                  <th class="px-3 py-3 w-[9%]">证书到期</th>
+                  <th class="px-3 py-3 w-[8%] text-right">快捷标记</th>
                 </tr>
               </thead>
               <tbody class="border-0">
@@ -373,6 +420,7 @@
                       </button>
                       <span v-if="selectedTargetId === 0" class="px-1.5 py-0.5 text-xs font-sans rounded bg-white/[0.08] text-zinc-200 shrink-0">{{ targetNameMap[a.target_id] }}</span>
                       <span class="truncate hover:underline" :title="a.host">{{ a.host }}</span>
+                      <span v-if="a.test_status" :class="testStatusMeta(a.test_status).cls" class="px-1.5 py-0.5 text-xs font-sans rounded shrink-0">{{ testStatusMeta(a.test_status).label }}</span>
                       <a :href="(a.scheme || 'https') + '://' + a.host" target="_blank" rel="noopener" @click.stop title="新标签访问"
                         class="opacity-0 group-hover:opacity-100 text-zinc-400 hover:text-emerald-300 transition shrink-0 text-xs">↗</a>
                       <span v-if="a.dangling_cname" class="px-1 py-0.5 text-xs rounded bg-rose-500/20 text-rose-300 shrink-0">悬空</span>
@@ -384,6 +432,7 @@
                   </td>
                   <td class="px-3 py-2.5">
                     <div class="truncate text-zinc-200 text-xs" :title="cleanTitle(a.title)">{{ cleanTitle(a.title) || '-' }}</div>
+                    <div v-if="a.notes" class="truncate text-amber-300/90 text-xs mt-0.5" :title="a.notes">📝 {{ a.notes }}</div>
                     <div v-if="a.tech_stack" class="flex flex-wrap gap-1 mt-1">
                       <span v-for="tech in a.tech_stack.split(', ').slice(0, 3)" :key="tech" class="px-1.5 py-0.5 text-xs rounded bg-indigo-500/15 text-indigo-300">{{ tech }}</span>
                     </div>
@@ -395,9 +444,16 @@
                     </div>
                   </td>
                   <td class="px-3 py-2.5 font-mono text-xs text-zinc-300 tabular whitespace-nowrap">{{ a.cert_not_after ? a.cert_not_after.slice(0, 10) : '-' }}</td>
+                  <td class="px-3 py-2.5 text-right whitespace-nowrap" @click.stop>
+                    <button @click="setTestStatus(a, a.test_status === 'tested_safe' ? '' : 'tested_safe')"
+                      :class="a.test_status === 'tested_safe' ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40' : 'bg-white/[0.06] hover:bg-emerald-500/15 text-zinc-300 hover:text-emerald-300 border-white/10'"
+                      class="px-2 py-0.5 text-xs rounded border cursor-pointer transition">
+                      {{ a.test_status === 'tested_safe' ? '✓ 无漏洞' : '标无漏洞' }}
+                    </button>
+                  </td>
                 </tr>
                 <tr v-if="pagedAssets.length === 0">
-                  <td colspan="5" class="py-12 text-center text-sm text-zinc-400">暂无匹配资产</td>
+                  <td colspan="6" class="py-12 text-center text-sm text-zinc-400">暂无匹配资产</td>
                 </tr>
               </tbody>
             </table>
@@ -452,7 +508,14 @@
               <button @click="edgeView = 'table'" :class="edgeView === 'table' ? 'bg-white/15 text-white' : 'text-zinc-400'" class="px-3 py-1 rounded-md cursor-pointer">行列表视图</button>
               <button @click="edgeView = 'card'" :class="edgeView === 'card' ? 'bg-white/15 text-white' : 'text-zinc-400'" class="px-3 py-1 rounded-md cursor-pointer">卡片视图</button>
             </div>
-            <input v-model="edgeSearch" @input="edgePage = 1" placeholder="搜索边缘资产 Host / 标题 / 区分依据..." class="px-3.5 py-1.5 text-sm rounded-lg bg-black/40 border border-white/10 w-72 text-white placeholder-zinc-400 focus:outline-none focus:border-orange-400" />
+            <input v-model="edgeSearch" @input="edgePage = 1" placeholder="搜索边缘资产 Host / 标题 / 区分依据..." class="px-3.5 py-1.5 text-sm rounded-lg bg-black/40 border border-white/10 w-64 text-white placeholder-zinc-400 focus:outline-none focus:border-orange-400" />
+            <select v-model="edgeTestFilter" @change="edgePage = 1" class="px-3 py-1.5 text-xs rounded-lg bg-black/40 border border-white/10 text-zinc-100 cursor-pointer focus:outline-none focus:border-orange-400">
+              <option value="all">全部测试状态</option>
+              <option value="untested">仅看未测试</option>
+              <option value="tested_safe">✓ 已测·无漏洞</option>
+              <option value="tested_vuln">! 已测·有发现</option>
+              <option value="retest">↻ 待复测</option>
+            </select>
             <label class="flex items-center gap-2 text-xs text-zinc-200 cursor-pointer px-3 py-1.5 rounded-lg bg-black/40 border border-white/10">
               <input type="checkbox" v-model="edgeOnlineOnly" @change="edgePage = 1" class="accent-emerald-500 cursor-pointer" />
               <span>仅看在线</span>
@@ -527,6 +590,7 @@
                     <div class="flex items-center gap-1.5 min-w-0">
                       <span v-if="selectedTargetId === 0" class="px-1.5 py-0.5 text-xs font-sans rounded bg-white/[0.08] text-zinc-200 shrink-0">{{ targetNameMap[a.target_id] }}</span>
                       <span class="truncate group-hover:underline" :title="a.host">{{ a.host }}</span>
+                      <span v-if="a.test_status" :class="testStatusMeta(a.test_status).cls" class="px-1.5 py-0.5 text-xs font-sans rounded shrink-0">{{ testStatusMeta(a.test_status).label }}</span>
                     </div>
                   </td>
                   <td class="px-3 py-3 text-xs">
@@ -535,10 +599,14 @@
                       <span v-else class="text-zinc-400 shrink-0">离线</span>
                       <span class="text-zinc-200 truncate" :title="cleanTitle(a.title)">{{ cleanTitle(a.title) || '-' }}</span>
                     </div>
+                    <div v-if="a.notes" class="truncate text-amber-300/90 text-xs mt-0.5" :title="a.notes">📝 {{ a.notes }}</div>
                   </td>
                   <td class="px-3 py-3 text-xs text-zinc-300 truncate" :title="a.edge_reason">{{ a.edge_reason }}</td>
                   <td class="px-3 py-3 text-xs text-right whitespace-nowrap" @click.stop>
-                    <div class="inline-flex items-center gap-2">
+                    <div class="inline-flex items-center gap-1.5">
+                      <button @click="setTestStatus(a, a.test_status === 'tested_safe' ? '' : 'tested_safe')"
+                        :class="a.test_status === 'tested_safe' ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40' : 'bg-white/[0.06] hover:bg-emerald-500/15 text-zinc-300 border-white/10'"
+                        class="px-2 py-0.5 rounded border cursor-pointer">{{ a.test_status === 'tested_safe' ? '✓ 无漏洞' : '无漏洞' }}</button>
                       <button @click="toggleIgnore(a)" class="px-2 py-0.5 rounded bg-white/[0.06] hover:bg-white/[0.14] text-zinc-300 cursor-pointer">{{ a.ignored ? '恢复' : '已确认' }}</button>
                       <a :href="(a.scheme || 'https') + '://' + a.host" target="_blank" rel="noopener" class="text-emerald-400 hover:underline">↗</a>
                     </div>
@@ -866,9 +934,18 @@
           </button>
         </div>
 
+        <!-- Asset Test Status Selector -->
+        <div class="mb-3 flex flex-wrap items-center gap-2 text-xs">
+          <span class="text-zinc-400">测试结论：</span>
+          <button v-for="opt in [{k:'', l:'未测试', c:'bg-white/[0.06] text-zinc-300 border-white/10'}, {k:'tested_safe', l:'✓ 已测·无漏洞', c:'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'}, {k:'tested_vuln', l:'! 已测·有发现', c:'bg-rose-500/20 text-rose-300 border-rose-500/40'}, {k:'retest', l:'↻ 待复测', c:'bg-amber-500/20 text-amber-300 border-amber-500/40'}]"
+            :key="opt.k" @click="setTestStatus(selectedAsset, opt.k)"
+            :class="(selectedAsset.test_status || '') === opt.k ? opt.c + ' ring-1 ring-white/30 font-semibold' : 'bg-black/40 text-zinc-400 border-white/10 hover:text-zinc-200'"
+            class="px-2.5 py-1 rounded-lg border cursor-pointer transition">{{ opt.l }}</button>
+        </div>
+
         <!-- Asset Notes / Owner -->
         <div class="mb-4 flex gap-2">
-          <input v-model="selectedAsset.notes" placeholder="添加备注 / 归属部门 / 整改状态..." class="flex-1 px-3 py-1.5 text-xs rounded-lg bg-black/40 border border-white/10 text-white placeholder-zinc-400 focus:outline-none focus:border-emerald-400" />
+          <input v-model="selectedAsset.notes" placeholder="添加备注 / 排查结论 / 归属部门..." class="flex-1 px-3 py-1.5 text-xs rounded-lg bg-black/40 border border-white/10 text-white placeholder-zinc-400 focus:outline-none focus:border-emerald-400" />
           <button @click="saveNotes(selectedAsset)" class="px-3 py-1.5 text-xs rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold cursor-pointer">保存备注</button>
         </div>
 
@@ -1053,11 +1130,18 @@
         const assetView = ref('host');
         const assetSearch = ref('');
         const assetStatusFilter = ref('all');
+        const assetTestFilter = ref('all');
         const assetPage = ref(1);
         const foldDuplicates = ref(true);
         const capturingShot = ref(false);
         const edgeCatFilter = ref('all');
         const edgeSearch = ref('');
+        const edgeTestFilter = ref('all');
+        const globalQuery = ref('');
+        const globalResults = ref([]);
+        const globalSearchOpen = ref(false);
+        const globalSearching = ref(false);
+        const globalSearchInput = ref(null);
         const edgePage = ref(1);
         const edgeView = ref('table');
         const edgeOnlineOnly = ref(true);
@@ -1171,6 +1255,8 @@
             if (edgeOnlineOnly.value && !a.online) return false;
             if (edgeHideIgnored.value && a.ignored) return false;
             if (edgeCatFilter.value !== 'all' && a.edge_category !== edgeCatFilter.value) return false;
+            if (edgeTestFilter.value === 'untested' && a.test_status) return false;
+            if (edgeTestFilter.value !== 'all' && edgeTestFilter.value !== 'untested' && a.test_status !== edgeTestFilter.value) return false;
             if (q && !`${a.host} ${a.title} ${a.edge_reason} ${a.notes}`.toLowerCase().includes(q)) return false;
             return true;
           });
@@ -1346,8 +1432,10 @@
             if (assetStatusFilter.value === '3xx' && (a.status_code < 300 || a.status_code >= 400)) return false;
             if (assetStatusFilter.value === '4xx' && (a.status_code < 400 || a.status_code >= 500)) return false;
             if (assetStatusFilter.value === '5xx' && a.status_code < 500) return false;
+            if (assetTestFilter.value === 'untested' && a.test_status) return false;
+            if (assetTestFilter.value !== 'all' && assetTestFilter.value !== 'untested' && a.test_status !== assetTestFilter.value) return false;
             if (q) {
-              const hay = `${a.host} ${a.title} ${a.ips} ${a.tech_stack}`.toLowerCase();
+              const hay = `${a.host} ${a.title} ${a.ips} ${a.tech_stack} ${a.notes}`.toLowerCase();
               if (!hay.includes(q)) return false;
             }
             return true;
@@ -1430,7 +1518,61 @@
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ notes: asset.notes || '' }),
           });
-          if (res.ok) showToast('资产备注已保存');
+          if (res.ok) {
+            const idx = assets.value.findIndex(x => x.id === asset.id);
+            if (idx >= 0) assets.value[idx].notes = asset.notes;
+            showToast('资产备注已保存');
+          }
+        }
+
+        function testStatusMeta(st) {
+          if (st === 'tested_safe') return { label: '✓ 已测·无漏洞', cls: 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/35' };
+          if (st === 'tested_vuln') return { label: '! 已测·有发现', cls: 'bg-rose-500/20 text-rose-300 border border-rose-500/35' };
+          if (st === 'retest') return { label: '↻ 待复测', cls: 'bg-amber-500/20 text-amber-300 border border-amber-500/35' };
+          return { label: '', cls: '' };
+        }
+
+        async function setTestStatus(asset, status) {
+          const res = await fetch(`/api/assets/${asset.id}/test-status`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ test_status: status }),
+          });
+          if (res.ok) {
+            asset.test_status = status;
+            const idx = assets.value.findIndex(x => x.id === asset.id);
+            if (idx >= 0) assets.value[idx].test_status = status;
+            const meta = testStatusMeta(status);
+            showToast(status ? `已标记：${meta.label}` : '已重置为未测试');
+          }
+        }
+
+        let globalSearchTimer = null;
+        function runGlobalSearch() {
+          clearTimeout(globalSearchTimer);
+          const q = globalQuery.value.trim();
+          if (!q) {
+            globalResults.value = [];
+            globalSearching.value = false;
+            return;
+          }
+          globalSearchOpen.value = true;
+          globalSearching.value = true;
+          globalSearchTimer = setTimeout(async () => {
+            try {
+              const data = await fetch(`/api/search?q=${encodeURIComponent(q)}`).then(r => r.json());
+              globalResults.value = data.assets || [];
+            } finally {
+              globalSearching.value = false;
+            }
+          }, 150);
+        }
+
+        function pickGlobalResult(a) {
+          globalSearchOpen.value = false;
+          selectedTargetId.value = a.target_id;
+          activeTab.value = 'assets';
+          openAssetDetail(a);
         }
 
         async function cleanupDB() {
@@ -1694,7 +1836,14 @@ ${recentEvs.map(ev => `<tr><td>${esc(formatShortTime(ev.created_at))}</td><td><s
         onMounted(() => {
           refreshAll();
           window.addEventListener('keydown', (e) => {
+            if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+              e.preventDefault();
+              globalSearchInput.value?.focus();
+              globalSearchOpen.value = true;
+              return;
+            }
             if (e.key === 'Escape') {
+              if (globalSearchOpen.value) { globalSearchOpen.value = false; return; }
               if (lightboxShot.value) { lightboxShot.value = ''; return; }
               selectedAsset.value = null;
               showModal.value = false;
@@ -1708,8 +1857,9 @@ ${recentEvs.map(ev => `<tr><td>${esc(formatShortTime(ev.created_at))}</td><td><s
           kpiTotalAssets, kpiOnlineAssets, kpiEdgeAssets, scopedAssets, scopedEvents, scopedEvents24h, scans, pluginCfg, digestEnabled, digestHourInput, freePlugins,
           showModal, editingTargetId, form, selectedAsset, selectedAssetEvents, lightboxShot, lightboxActualSize, shotBust, openLightbox, openCreateModal, openEditModal, saveTarget, testWebhook,
           eventSearch, eventTypeFilter, eventPage, eventTotalPages, filteredEvents, pagedEvents,
-          assetView, assetSearch, assetStatusFilter, assetPage, assetTotalPages, foldDuplicates, capturingShot, filteredAssets, displayedAssets, pagedAssets, foldedSummary, ipGroups, techGroups,
-          edgeAssets, edgeCatFilter, edgeSearch, edgePage, edgeView, edgeOnlineOnly, edgeHideIgnored, edgeTotalPages, edgeCategories, filteredEdgeAssets, pagedEdgeAssets,
+          assetView, assetSearch, assetStatusFilter, assetTestFilter, assetPage, assetTotalPages, foldDuplicates, capturingShot, filteredAssets, displayedAssets, pagedAssets, foldedSummary, ipGroups, techGroups,
+          edgeAssets, edgeCatFilter, edgeSearch, edgeTestFilter, edgePage, edgeView, edgeOnlineOnly, edgeHideIgnored, edgeTotalPages, edgeCategories, filteredEdgeAssets, pagedEdgeAssets,
+          globalQuery, globalResults, globalSearchOpen, globalSearching, globalSearchInput, runGlobalSearch, pickGlobalResult, testStatusMeta, setTestStatus,
           eduTargets, eduQuery, eduSuggestions, eduResolving, eduResolved, eduSelectedDomain, eduTypeFilter, eduTypeCards, filteredEduTargets, searchEduSchools, pickEduSuggestion, resolveEduSchool, createEduTarget,
           eduSubView, eduDirType, eduDirProvince, eduDirQuery, eduDirHasDomainOnly, eduDirPage, eduDirItems, eduDirTotal, eduDirLibraryAll, monitoredSchoolNames, loadEduDirectory,
           showEduImportModal, eduImportText, eduImporting, handleEduImportFile, submitEduImport,
