@@ -1,0 +1,25 @@
+# Binaries & build outputs
+*.exe
+*.dll
+*.so
+*.dylib
+dist/
+build/
+zorvyn-monitor
+
+# Runtime SQLite database & WAL files
+*.db
+*.db-shm
+*.db-wal
+*.sqlite*
+
+# Captured screenshots & logs
+screenshots/
+*.log
+
+# IDE / OS / Env
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+.env

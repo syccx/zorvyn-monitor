@@ -1,0 +1,1723 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Zorvyn 监控助手 v7.2 — EASM & EDU 教育资产监控控制台</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://unpkg.com/vue@3/dist/vue.global.prod.js"></script>
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['"Inter"', 'system-ui', '-apple-system', 'sans-serif'],
+            mono: ['"JetBrains Mono"', 'ui-monospace', 'monospace'],
+          }
+        }
+      }
+    }
+  </script>
+  <style>
+    html { font-size: 18px; }
+    body {
+      background-color: #08090D;
+      background-image:
+        radial-gradient(ellipse 70% 45% at 15% -5%, rgba(16, 185, 129, 0.08), transparent 60%),
+        radial-gradient(ellipse 60% 40% at 85% -5%, rgba(99, 102, 241, 0.07), transparent 55%);
+      color: #F4F4F5;
+      font-family: "Inter", system-ui, sans-serif;
+      font-size: 14px;
+    }
+    .panel {
+      background: linear-gradient(180deg, rgba(24, 26, 33, 0.92) 0%, rgba(17, 19, 24, 0.96) 100%);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      box-shadow: 0 4px 24px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+    }
+    .panel-interactive { transition: border-color 180ms ease, box-shadow 180ms ease; }
+    .panel-interactive:hover {
+      border-color: rgba(255, 255, 255, 0.18);
+      box-shadow: 0 10px 32px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.1);
+    }
+    .sidebar { background: rgba(11, 12, 16, 0.94); border-right: 1px solid rgba(255, 255, 255, 0.07); }
+    .divider, .divider > :not([hidden]) ~ :not([hidden]) { border-color: rgba(255, 255, 255, 0.06) !important; }
+    .tabular { font-variant-numeric: tabular-nums; }
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-track { background: #08090D; }
+    ::-webkit-scrollbar-thumb { background: #2E323E; border-radius: 99px; }
+  </style>
+</head>
+<body class="min-h-screen antialiased selection:bg-emerald-500/25 selection:text-emerald-200">
+  <div id="app" class="flex min-h-screen">
+    <!-- Left Sidebar -->
+    <aside class="w-64 sidebar flex flex-col shrink-0 sticky top-0 h-screen">
+      <div class="h-16 px-4 flex items-center gap-3 border-b divider">
+        <div class="w-9 h-9 rounded-lg bg-gradient-to-br from-emerald-400 to-teal-500 text-slate-950 flex items-center justify-center font-bold text-base shadow-lg shadow-emerald-500/20">
+          <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10"/><path d="m9 12 2 2 4-4"/></svg>
+        </div>
+        <div class="min-w-0">
+          <div class="text-base font-semibold tracking-tight text-white truncate">Zorvyn 监控助手</div>
+          <div class="text-xs font-mono text-emerald-400/90">v7.2 · EASM</div>
+        </div>
+      </div>
+
+      <nav class="flex-1 p-3 space-y-1.5">
+        <button v-for="nav in navItems" :key="nav.key" @click="activeTab = nav.key"
+          :class="activeTab === nav.key
+            ? 'bg-white/[0.08] text-white border-white/10 shadow-sm'
+            : 'text-zinc-300 hover:text-white hover:bg-white/[0.04] border-transparent'"
+          class="w-full flex items-center justify-between px-3.5 py-2.5 rounded-lg text-base font-medium border transition cursor-pointer">
+          <span class="flex items-center gap-3">
+            <span class="w-5 h-5 flex items-center justify-center" :class="activeTab === nav.key ? 'text-emerald-400' : 'text-zinc-400'" v-html="nav.svg"></span>
+            <span>{{ nav.label }}</span>
+          </span>
+          <span v-if="nav.badge !== undefined"
+            :class="activeTab === nav.key ? 'bg-emerald-500/20 text-emerald-300' : 'bg-white/[0.08] text-zinc-200'"
+            class="text-xs font-mono tabular px-2 py-0.5 rounded-full">{{ nav.badge }}</span>
+        </button>
+      </nav>
+
+      <div class="p-4 m-3 rounded-xl bg-white/[0.03] border border-white/[0.06] text-sm space-y-2">
+        <div class="text-xs font-semibold uppercase tracking-wider text-zinc-400">引擎状态</div>
+        <div class="flex justify-between text-zinc-200"><span>被动采集源</span><span class="font-mono text-emerald-400">14 + CLI</span></div>
+        <div class="flex justify-between text-zinc-200"><span>EHole 指纹</span><span class="font-mono text-zinc-100">750+</span></div>
+        <div class="flex justify-between text-zinc-200"><span>CDN 降噪库</span><span class="font-mono text-zinc-100">170+</span></div>
+      </div>
+    </aside>
+
+    <!-- Main Workspace -->
+    <main class="flex-1 flex flex-col min-w-0">
+      <!-- Top Bar -->
+      <header class="h-14 border-b divider bg-[#08090D]/85 backdrop-blur-md px-6 flex items-center justify-between sticky top-0 z-20 gap-4">
+        <div class="flex items-center gap-3 min-w-0">
+          <h1 class="text-base font-semibold text-white whitespace-nowrap">{{ currentHeaderTitle }}</h1>
+          <span class="text-zinc-600">/</span>
+          <select v-model.number="selectedTargetId" aria-label="切换监控目标视角"
+            class="bg-[#14161D] border border-white/10 hover:border-white/20 text-sm text-zinc-100 rounded-lg px-3 py-1.5 cursor-pointer focus:outline-none focus:border-emerald-400">
+            <option :value="0">全部授权目标 ({{ targets.length }})</option>
+            <option v-for="t in targets" :key="t.id" :value="t.id">{{ t.name }} ({{ t.root_domain }})</option>
+          </select>
+        </div>
+
+        <div class="flex items-center gap-3 shrink-0">
+          <span class="hidden lg:inline-flex items-center gap-1.5 text-xs text-zinc-300 font-mono bg-white/[0.04] border border-white/[0.07] px-2.5 py-1 rounded-full">
+            <span class="w-1.5 h-1.5 rounded-full" :class="isAnyScanning ? 'bg-emerald-400 animate-pulse' : 'bg-zinc-400'"></span>
+            {{ isAnyScanning ? '巡检中 · 2s自动刷新' : '手动刷新' }}<span v-if="lastRefreshed" class="text-zinc-400">· {{ lastRefreshed }}</span>
+          </span>
+          <button @click="exportHTMLReport" class="px-3 py-1.5 text-sm rounded-lg bg-white/[0.06] hover:bg-white/[0.11] text-emerald-300 border border-emerald-500/25 transition cursor-pointer">导出报告</button>
+          <button @click="refreshAll" class="px-3 py-1.5 text-sm rounded-lg bg-white/[0.06] hover:bg-white/[0.11] text-zinc-100 border border-white/10 transition cursor-pointer">刷新</button>
+          <button @click="openCreateModal" class="px-3.5 py-1.5 text-sm font-semibold rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 shadow-lg shadow-emerald-500/20 transition cursor-pointer">+ 添加目标</button>
+        </div>
+      </header>
+
+      <div class="flex-1 p-5 space-y-5 w-full">
+        <!-- TAB 1: Overview (KPI Strip ONLY shown on Overview!) -->
+        <section v-if="activeTab === 'overview'" class="space-y-5">
+          <div class="grid grid-cols-2 lg:grid-cols-4 gap-4">
+            <div class="panel rounded-xl p-4 relative overflow-hidden">
+              <div class="absolute inset-x-0 top-0 h-[2px] bg-gradient-to-r from-sky-400/80 to-transparent"></div>
+              <div class="text-xs font-medium text-zinc-300">{{ scopeLabel }} · 总资产</div>
+              <div class="text-3xl font-bold font-mono tabular mt-1.5" :class="kpiTotalAssets > 0 ? 'text-white' : 'text-zinc-500'">{{ kpiTotalAssets }}</div>
+              <div class="text-xs text-zinc-300 mt-1">去重独立子域与端口服务</div>
+            </div>
+            <div class="panel rounded-xl p-4 relative overflow-hidden">
+              <div class="absolute inset-x-0 top-0 h-[2px] bg-gradient-to-r from-emerald-400/80 to-transparent"></div>
+              <div class="text-xs font-medium text-zinc-300">{{ scopeLabel }} · 在线 Web</div>
+              <div class="text-3xl font-bold font-mono tabular mt-1.5" :class="kpiOnlineAssets > 0 ? 'text-emerald-400' : 'text-zinc-500'">{{ kpiOnlineAssets }}</div>
+              <div class="text-xs text-zinc-300 mt-1">存活率 {{ kpiTotalAssets > 0 ? Math.round(kpiOnlineAssets * 100 / kpiTotalAssets) : 0 }}%</div>
+            </div>
+            <div class="panel rounded-xl p-4 relative overflow-hidden">
+              <div class="absolute inset-x-0 top-0 h-[2px] bg-gradient-to-r from-orange-400/80 to-transparent"></div>
+              <div class="text-xs font-medium text-zinc-300">{{ scopeLabel }} · 高关注边缘</div>
+              <div class="text-3xl font-bold font-mono tabular mt-1.5" :class="kpiEdgeAssets > 0 ? 'text-orange-400' : 'text-zinc-500'">{{ kpiEdgeAssets }}</div>
+              <div class="text-xs text-zinc-300 mt-1">测试 / 非标端口 / 设备 / 入口</div>
+            </div>
+            <div class="panel rounded-xl p-4 relative overflow-hidden">
+              <div class="absolute inset-x-0 top-0 h-[2px] bg-gradient-to-r from-amber-400/80 to-transparent"></div>
+              <div class="text-xs font-medium text-zinc-300">{{ scopeLabel }} · 24h 变动</div>
+              <div class="text-3xl font-bold font-mono tabular mt-1.5" :class="scopedEvents24h > 0 ? 'text-amber-400' : 'text-zinc-500'">{{ scopedEvents24h }}</div>
+              <div class="text-xs text-zinc-300 mt-1">过去 24 小时增量 Diff 事件</div>
+            </div>
+          </div>
+
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <div class="flex items-center gap-4">
+              <h2 class="text-sm font-semibold text-white tracking-tight">授权目标监控矩阵</h2>
+              <div class="flex items-center gap-3 text-xs text-zinc-300">
+                <span class="flex items-center gap-1.5"><span class="w-2 h-2 rounded-full bg-emerald-400"></span>巡检中</span>
+                <span class="flex items-center gap-1.5"><span class="w-2 h-2 rounded-full bg-zinc-400"></span>空闲</span>
+              </div>
+            </div>
+            <button v-if="targets.length > 1" @click="scanAllTargets"
+              class="px-3 py-1.5 text-xs font-medium rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/35 transition cursor-pointer">
+              一键全量巡检 ({{ targets.length }})
+            </button>
+          </div>
+
+          <div class="grid gap-4" :class="targets.length === 1 ? 'grid-cols-1' : targets.length === 2 ? 'grid-cols-1 md:grid-cols-2' : 'grid-cols-1 md:grid-cols-2 xl:grid-cols-3'">
+            <div v-for="t in targets" :key="t.id" @click="drillIntoTarget(t.id, 'assets')"
+              :class="selectedTargetId === t.id ? 'border-emerald-500/50' : ''"
+              class="panel panel-interactive rounded-xl p-4 cursor-pointer flex flex-col justify-between gap-3.5">
+              <div>
+                <div class="flex items-start justify-between gap-3">
+                  <div class="min-w-0">
+                    <div class="flex items-center gap-2">
+                      <span class="w-2 h-2 rounded-full shrink-0" :class="t.scanning ? 'bg-emerald-400 animate-pulse' : 'bg-zinc-400'"></span>
+                      <h3 class="font-semibold text-white text-base truncate">{{ t.name }}</h3>
+                    </div>
+                    <div class="font-mono text-xs text-zinc-300 mt-0.5">{{ t.root_domain }}</div>
+                  </div>
+                  <span v-if="t.scanning" class="px-2.5 py-0.5 text-xs font-medium rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 shrink-0">巡检中</span>
+                  <span v-else-if="t.events_24h > 0" class="px-2.5 py-0.5 text-xs font-mono rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30 shrink-0">24h +{{ t.events_24h }}</span>
+                  <span v-else class="px-2.5 py-0.5 text-xs rounded-full bg-white/[0.05] text-zinc-300 border border-white/10 shrink-0">无变动</span>
+                </div>
+
+                <div v-if="t.scanning && t.progress" class="mt-3 bg-black/40 border border-emerald-500/20 rounded-lg p-2.5" :title="t.progress.stage">
+                  <div class="flex justify-between items-center text-xs text-emerald-300 mb-1.5 gap-2">
+                    <span class="break-words">{{ t.progress.stage }}</span>
+                    <span class="font-mono tabular shrink-0">{{ t.progress.percent }}%</span>
+                  </div>
+                  <div class="w-full h-1.5 bg-zinc-800 rounded-full overflow-hidden">
+                    <div class="h-full bg-gradient-to-r from-emerald-500 to-teal-300 transition-all duration-300" :style="{ width: t.progress.percent + '%' }"></div>
+                  </div>
+                </div>
+
+                <div class="grid grid-cols-3 gap-2 mt-3.5 pt-3 border-t divider">
+                  <div>
+                    <div class="text-xs text-zinc-300">总资产</div>
+                    <div class="text-lg font-mono font-semibold tabular mt-0.5" :class="t.asset_count > 0 ? 'text-white' : 'text-zinc-500'">{{ t.asset_count }}</div>
+                  </div>
+                  <div>
+                    <div class="text-xs text-zinc-300">在线 Web</div>
+                    <div class="text-lg font-mono font-semibold tabular mt-0.5" :class="t.online_count > 0 ? 'text-emerald-400' : 'text-zinc-500'">{{ t.online_count }}</div>
+                  </div>
+                  <div>
+                    <div class="text-xs text-zinc-300">边缘资产</div>
+                    <div class="text-lg font-mono font-semibold tabular mt-0.5" :class="t.edge_count > 0 ? 'text-orange-400' : 'text-zinc-500'">{{ t.edge_count }}</div>
+                  </div>
+                </div>
+
+                <div class="mt-2.5">
+                  <div class="flex justify-between text-xs text-zinc-300 mb-1">
+                    <span>Web 在线率</span>
+                    <span class="font-mono tabular">{{ t.asset_count > 0 ? Math.round(t.online_count * 100 / t.asset_count) : 0 }}%</span>
+                  </div>
+                  <div class="w-full h-1 bg-white/[0.06] rounded-full overflow-hidden">
+                    <div class="h-full bg-emerald-400/80 rounded-full" :style="{ width: (t.asset_count > 0 ? Math.round(t.online_count * 100 / t.asset_count) : 0) + '%' }"></div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="flex items-center justify-between pt-3 border-t divider text-xs">
+                <span class="text-zinc-300 font-mono">
+                  {{ t.scanning ? '正在巡检...' : (t.last_scan_at ? formatShortTime(t.last_scan_at) : '尚未巡检') }}
+                </span>
+                <div class="flex items-center gap-2" @click.stop>
+                  <span v-if="!t.enabled" class="px-2 py-0.5 rounded bg-zinc-800 text-zinc-400 border border-white/10">已暂停</span>
+                  <button @click="drillIntoTarget(t.id, 'edge')" class="px-2.5 py-1 rounded-md bg-white/[0.06] hover:bg-white/[0.12] text-zinc-200 border border-white/10 transition cursor-pointer">边缘</button>
+                  <button @click="openEditModal(t)" class="px-2.5 py-1 rounded-md bg-white/[0.06] hover:bg-white/[0.12] text-zinc-200 border border-white/10 transition cursor-pointer">编辑</button>
+                  <span v-if="t.scanning" class="px-2.5 py-1 rounded-md bg-emerald-500/10 text-emerald-300 border border-emerald-500/25 select-none">运行中</span>
+                  <button v-else @click="triggerScan(t.id)" class="px-2.5 py-1 rounded-md bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/35 font-medium transition cursor-pointer">巡检</button>
+                  <button @click="deleteTarget(t.id)" title="删除该目标" class="px-2.5 py-1 rounded-md bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 border border-rose-500/25 transition cursor-pointer">删除</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="grid lg:grid-cols-2 gap-4">
+            <div class="panel rounded-xl overflow-hidden flex flex-col">
+              <div class="px-4 py-3 border-b divider flex items-center justify-between bg-white/[0.02]">
+                <h3 class="text-sm font-semibold text-white">最新资产变动动态 ({{ scopeLabel }})</h3>
+                <button @click="activeTab = 'events'" class="text-xs text-emerald-400 hover:underline cursor-pointer">查看全部 →</button>
+              </div>
+              <div class="divide-y divider">
+                <div v-for="ev in scopedEvents.slice(0, 5)" :key="ev.id" class="px-4 py-2.5 hover:bg-white/[0.03] transition flex items-center justify-between gap-3">
+                  <div class="min-w-0 flex-1">
+                    <div class="flex items-center gap-2 flex-nowrap min-w-0">
+                      <span v-if="selectedTargetId === 0" class="px-1.5 py-0.5 text-xs rounded bg-white/[0.08] text-zinc-200 shrink-0">{{ targetNameMap[ev.target_id] }}</span>
+                      <span :class="badgeClass(ev.severity)" class="px-1.5 py-0.5 text-xs rounded font-mono shrink-0">{{ ev.event_type }}</span>
+                      <span class="font-mono text-xs text-emerald-400 truncate" :title="ev.host">{{ ev.host }}</span>
+                    </div>
+                    <div class="text-xs text-zinc-200 mt-0.5 truncate" :title="ev.summary">{{ formatEventSummary(ev) }}</div>
+                  </div>
+                  <span class="text-xs font-mono text-zinc-300 shrink-0 tabular">{{ formatShortTime(ev.created_at) }}</span>
+                </div>
+                <div v-if="scopedEvents.length === 0" class="py-10 text-center text-sm text-zinc-400">暂无变动记录</div>
+              </div>
+            </div>
+
+            <div class="panel rounded-xl overflow-hidden flex flex-col">
+              <div class="px-4 py-3 border-b divider flex items-center justify-between bg-white/[0.02]">
+                <h3 class="text-sm font-semibold text-white">高关注边缘资产 Top 5 ({{ scopeLabel }})</h3>
+                <button @click="activeTab = 'edge'" class="text-xs text-orange-400 hover:underline cursor-pointer">进入边缘区分 →</button>
+              </div>
+              <div class="divide-y divider">
+                <div v-for="a in edgeAssets.slice(0, 5)" :key="a.id" @click="openAssetDetail(a)" class="px-4 py-2.5 hover:bg-white/[0.03] transition flex items-center justify-between gap-3 cursor-pointer">
+                  <div class="min-w-0 flex-1">
+                    <div class="flex items-center gap-2 flex-nowrap min-w-0">
+                      <span class="font-mono text-xs font-bold shrink-0 tabular" :class="a.edge_score >= 60 ? 'text-rose-400' : 'text-orange-400'">{{ a.edge_score }}</span>
+                      <span class="px-1.5 py-0.5 text-xs rounded bg-orange-500/15 text-orange-300 border border-orange-500/25 shrink-0">{{ a.edge_category }}</span>
+                      <span class="font-mono text-xs text-emerald-400 truncate" :title="a.host">{{ a.host }}</span>
+                    </div>
+                    <div class="text-xs text-zinc-300 mt-0.5 truncate" :title="a.edge_reason">{{ a.edge_reason }}</div>
+                  </div>
+                  <span v-if="a.online" :class="statusClass(a.status_code)" class="px-2 py-0.5 text-xs rounded font-mono shrink-0">{{ a.status_code }}</span>
+                  <span v-else class="px-2 py-0.5 text-xs rounded bg-white/[0.05] text-zinc-300 shrink-0">离线</span>
+                </div>
+                <div v-if="edgeAssets.length === 0" class="py-10 text-center text-sm text-zinc-400">暂无边缘资产</div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB 2: Events Timeline (Paginated, Clean Deduplicated Diff) -->
+        <section v-if="activeTab === 'events'" class="space-y-4">
+          <div class="panel rounded-xl p-3.5 flex flex-wrap items-center gap-3">
+            <input v-model="eventSearch" @input="eventPage = 1" placeholder="搜索域名或变动内容..." class="px-3.5 py-1.5 text-sm rounded-lg bg-black/40 border border-white/10 w-64 text-white placeholder-zinc-400 focus:outline-none focus:border-emerald-400" />
+            <select v-model="eventTypeFilter" @change="eventPage = 1" class="px-3 py-1.5 text-sm rounded-lg bg-black/40 border border-white/10 text-zinc-200 cursor-pointer">
+              <option value="">全部变动类型</option>
+              <option value="NEW_ASSET">NEW_ASSET</option>
+              <option value="TITLE_CHANGE">TITLE_CHANGE</option>
+              <option value="STATUS_CHANGE">STATUS_CHANGE</option>
+              <option value="DOM_CHANGE">DOM_CHANGE</option>
+              <option value="IP_CHANGE">IP_CHANGE</option>
+              <option value="CERT_EXPIRING">CERT_EXPIRING</option>
+              <option value="DANGLING_CNAME">DANGLING_CNAME</option>
+              <option value="ASSET_OFFLINE">ASSET_OFFLINE</option>
+            </select>
+            <span class="ml-auto text-xs font-mono text-zinc-300">共 {{ filteredEvents.length }} 条 · 第 {{ eventPage }}/{{ eventTotalPages }} 页</span>
+          </div>
+
+          <div class="panel rounded-xl divide-y divider overflow-hidden">
+            <div v-for="ev in pagedEvents" :key="ev.id" class="px-5 py-3 hover:bg-white/[0.03] transition flex items-center justify-between gap-4">
+              <div class="min-w-0 flex-1 space-y-1">
+                <div class="flex items-center gap-2 flex-nowrap min-w-0">
+                  <span v-if="selectedTargetId === 0" class="px-2 py-0.5 text-xs rounded bg-white/[0.08] text-zinc-200 shrink-0">{{ targetNameMap[ev.target_id] || '目标' }}</span>
+                  <span :class="badgeClass(ev.severity)" class="px-2 py-0.5 text-xs rounded font-mono shrink-0">{{ ev.event_type }}</span>
+                  <span class="font-mono text-sm text-emerald-400 font-medium truncate">{{ ev.host }}</span>
+                </div>
+                <div class="text-xs text-zinc-200 truncate" :title="ev.summary">{{ formatEventSummary(ev) }}</div>
+              </div>
+              <span class="text-xs font-mono text-zinc-300 whitespace-nowrap tabular">{{ formatShortTime(ev.created_at) }}</span>
+            </div>
+            <div v-if="pagedEvents.length === 0" class="py-12 text-center text-sm text-zinc-400">当前视角下暂无变动记录</div>
+          </div>
+
+          <!-- Pagination -->
+          <div v-if="eventTotalPages > 1" class="flex items-center justify-end gap-2 text-xs">
+            <button @click="eventPage = Math.max(1, eventPage - 1)" :disabled="eventPage === 1" class="px-3 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] disabled:opacity-40 text-zinc-200 cursor-pointer">上一页</button>
+            <span class="font-mono text-zinc-300 px-2">{{ eventPage }} / {{ eventTotalPages }}</span>
+            <button @click="eventPage = Math.min(eventTotalPages, eventPage + 1)" :disabled="eventPage === eventTotalPages" class="px-3 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] disabled:opacity-40 text-zinc-200 cursor-pointer">下一页</button>
+          </div>
+        </section>
+
+        <!-- TAB 3: Assets Table (Fixed columns, zero horizontal overflow, paginated 30/page) -->
+        <section v-if="activeTab === 'assets'" class="space-y-4">
+          <div class="panel rounded-xl p-3.5 flex flex-wrap items-center gap-3">
+            <div class="flex rounded-lg bg-black/40 p-1 border border-white/10 text-xs">
+              <button @click="assetView = 'host'" :class="assetView === 'host' ? 'bg-white/15 text-white' : 'text-zinc-400'" class="px-3 py-1 rounded-md cursor-pointer">按域名</button>
+              <button @click="assetView = 'ip'" :class="assetView === 'ip' ? 'bg-white/15 text-white' : 'text-zinc-400'" class="px-3 py-1 rounded-md cursor-pointer">按 IP</button>
+              <button @click="assetView = 'tech'" :class="assetView === 'tech' ? 'bg-white/15 text-white' : 'text-zinc-400'" class="px-3 py-1 rounded-md cursor-pointer">按指纹</button>
+            </div>
+            <input v-model="assetSearch" @input="assetPage = 1" placeholder="筛选 Host / 标题 / IP / 指纹..." class="px-3.5 py-1.5 text-sm rounded-lg bg-black/40 border border-white/10 w-60 text-white placeholder-zinc-400 focus:outline-none focus:border-emerald-400" />
+            <select v-model="assetStatusFilter" @change="assetPage = 1" class="px-3 py-1.5 text-sm rounded-lg bg-black/40 border border-white/10 text-zinc-200 cursor-pointer">
+              <option value="all">全部状态</option>
+              <option value="online">仅在线</option>
+              <option value="offline">仅离线</option>
+              <option value="cdn">仅 CDN</option>
+              <option value="2xx">2xx</option>
+              <option value="3xx">3xx</option>
+              <option value="4xx">4xx</option>
+              <option value="5xx">5xx</option>
+            </select>
+            <label class="flex items-center gap-2 text-xs text-zinc-200 cursor-pointer px-3 py-1.5 rounded-lg bg-black/40 border border-white/10">
+              <input type="checkbox" v-model="foldDuplicates" @change="assetPage = 1" class="accent-emerald-500 cursor-pointer" />
+              <span>折叠重复拦截页</span>
+            </label>
+            <div class="ml-auto flex items-center gap-2">
+              <div v-if="assetView === 'host' && assetTotalPages > 1" class="flex items-center gap-1.5 text-xs text-zinc-300 mr-1">
+                <button @click="assetPage = Math.max(1, assetPage - 1)" :disabled="assetPage === 1" class="px-2 py-1 rounded bg-white/[0.06] hover:bg-white/[0.12] disabled:opacity-35 cursor-pointer">‹</button>
+                <span class="font-mono tabular">{{ assetPage }}/{{ assetTotalPages }}</span>
+                <button @click="assetPage = Math.min(assetTotalPages, assetPage + 1)" :disabled="assetPage === assetTotalPages" class="px-2 py-1 rounded bg-white/[0.06] hover:bg-white/[0.12] disabled:opacity-35 cursor-pointer">›</button>
+              </div>
+              <button @click="exportCSV" class="px-3 py-1.5 text-xs font-medium rounded-lg bg-white/[0.08] hover:bg-white/[0.14] text-emerald-300 border border-white/10 cursor-pointer">导出 CSV</button>
+            </div>
+          </div>
+
+          <div v-if="foldDuplicates && foldedSummary.length > 0 && assetView === 'host'" class="bg-amber-500/10 border border-amber-500/25 rounded-xl px-4 py-2.5 text-xs text-amber-200 flex flex-wrap gap-2 items-center">
+            <span>已折叠重复页：</span>
+            <span v-for="fg in foldedSummary" :key="fg.key" class="px-2 py-0.5 rounded bg-amber-500/15 font-mono">[{{ fg.status }}] {{ cleanTitle(fg.title) }} ×{{ fg.count }}</span>
+          </div>
+
+          <div v-if="assetView === 'host'" class="panel rounded-xl overflow-hidden">
+            <table class="w-full table-fixed text-sm text-left">
+              <thead class="bg-white/[0.03] text-zinc-300 text-xs uppercase tracking-wider border-b divider">
+                <tr>
+                  <th class="px-4 py-3 w-[28%]">Host</th>
+                  <th class="px-3 py-3 w-[7%]">状态</th>
+                  <th class="px-3 py-3 w-[35%]">标题与指纹</th>
+                  <th class="px-3 py-3 w-[18%]">IP / CDN</th>
+                  <th class="px-3 py-3 w-[12%]">证书到期</th>
+                </tr>
+              </thead>
+              <tbody class="border-0">
+                <tr v-for="a in pagedAssets" :key="a.id" @click="openAssetDetail(a)" class="group even:bg-white/[0.03] hover:bg-emerald-500/[0.07] transition cursor-pointer">
+                  <td class="px-4 py-2.5 font-mono text-xs text-emerald-400">
+                    <div class="flex items-center gap-1.5 min-w-0">
+                      <button @click.stop="toggleStar(a)" class="cursor-pointer shrink-0">
+                        <svg class="w-3.5 h-3.5" :class="a.starred ? 'text-amber-400 fill-amber-400' : 'text-zinc-600 hover:text-zinc-300'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
+                      </button>
+                      <span v-if="selectedTargetId === 0" class="px-1.5 py-0.5 text-xs font-sans rounded bg-white/[0.08] text-zinc-200 shrink-0">{{ targetNameMap[a.target_id] }}</span>
+                      <span class="truncate hover:underline" :title="a.host">{{ a.host }}</span>
+                      <a :href="(a.scheme || 'https') + '://' + a.host" target="_blank" rel="noopener" @click.stop title="新标签访问"
+                        class="opacity-0 group-hover:opacity-100 text-zinc-400 hover:text-emerald-300 transition shrink-0 text-xs">↗</a>
+                      <span v-if="a.dangling_cname" class="px-1 py-0.5 text-xs rounded bg-rose-500/20 text-rose-300 shrink-0">悬空</span>
+                    </div>
+                  </td>
+                  <td class="px-3 py-2.5 whitespace-nowrap">
+                    <span v-if="a.online" :class="statusClass(a.status_code)" class="px-2 py-0.5 text-xs rounded font-mono tabular">{{ a.status_code }}</span>
+                    <span v-else class="text-xs text-zinc-400">离线</span>
+                  </td>
+                  <td class="px-3 py-2.5">
+                    <div class="truncate text-zinc-200 text-xs" :title="cleanTitle(a.title)">{{ cleanTitle(a.title) || '-' }}</div>
+                    <div v-if="a.tech_stack" class="flex flex-wrap gap-1 mt-1">
+                      <span v-for="tech in a.tech_stack.split(', ').slice(0, 3)" :key="tech" class="px-1.5 py-0.5 text-xs rounded bg-indigo-500/15 text-indigo-300">{{ tech }}</span>
+                    </div>
+                  </td>
+                  <td class="px-3 py-2.5 font-mono text-xs text-zinc-300 tabular">
+                    <div class="flex items-center gap-1 min-w-0">
+                      <span class="truncate" :title="dedupIPs(a.ips)">{{ dedupIPs(a.ips) || '-' }}</span>
+                      <span v-if="a.is_cdn" class="px-1 py-0.5 text-xs rounded bg-sky-500/15 text-sky-300 shrink-0">CDN</span>
+                    </div>
+                  </td>
+                  <td class="px-3 py-2.5 font-mono text-xs text-zinc-300 tabular whitespace-nowrap">{{ a.cert_not_after ? a.cert_not_after.slice(0, 10) : '-' }}</td>
+                </tr>
+                <tr v-if="pagedAssets.length === 0">
+                  <td colspan="5" class="py-12 text-center text-sm text-zinc-400">暂无匹配资产</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div v-if="assetView === 'host' && assetTotalPages > 1" class="flex items-center justify-between text-xs text-zinc-300">
+            <span class="font-mono">共 {{ displayedAssets.length }} 条 · 第 {{ assetPage }} / {{ assetTotalPages }} 页</span>
+            <div class="flex gap-2">
+              <button @click="assetPage = Math.max(1, assetPage - 1)" :disabled="assetPage === 1" class="px-3 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] disabled:opacity-40 cursor-pointer">上一页</button>
+              <button @click="assetPage = Math.min(assetTotalPages, assetPage + 1)" :disabled="assetPage === assetTotalPages" class="px-3 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] disabled:opacity-40 cursor-pointer">下一页</button>
+            </div>
+          </div>
+
+          <div v-if="assetView === 'ip'" class="grid md:grid-cols-2 gap-4">
+            <div v-for="grp in ipGroups.slice(0, 40)" :key="grp.ip" class="panel rounded-xl p-4">
+              <div class="flex justify-between items-center mb-2.5">
+                <span class="font-mono text-sm font-semibold text-sky-400">{{ grp.ip }}</span>
+                <span class="text-xs font-mono text-zinc-300">{{ grp.hosts.length }} 域名</span>
+              </div>
+              <div class="flex flex-wrap gap-1.5">
+                <span v-for="h in grp.hosts.slice(0, 12)" :key="h" class="text-xs font-mono px-2 py-0.5 rounded bg-black/40 border border-white/10 text-emerald-400">{{ h }}</span>
+              </div>
+            </div>
+          </div>
+
+          <div v-if="assetView === 'tech'" class="grid md:grid-cols-3 gap-4">
+            <div v-for="grp in techGroups" :key="grp.tech" class="panel rounded-xl p-4">
+              <div class="flex justify-between items-center mb-2.5">
+                <span class="text-sm font-semibold text-indigo-300">{{ grp.tech }}</span>
+                <span class="text-xs font-mono text-zinc-300">{{ grp.hosts.length }} 站点</span>
+              </div>
+              <div class="flex flex-wrap gap-1.5">
+                <span v-for="h in grp.hosts.slice(0, 10)" :key="h" class="text-xs font-mono px-2 py-0.5 rounded bg-black/40 border border-white/10 text-zinc-200">{{ h }}</span>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB 4: Edge Asset Classification (Fixed columns, no vertical badge wrap, search + pagination) -->
+        <section v-if="activeTab === 'edge'" class="space-y-4">
+          <div class="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-7 gap-3">
+            <button v-for="cat in edgeCategories" :key="cat.key" @click="edgeCatFilter = cat.key; edgePage = 1"
+              :class="edgeCatFilter === cat.key ? 'bg-orange-500/15 border-orange-500/50 text-white' : 'panel text-zinc-300 hover:border-white/20'"
+              class="border rounded-xl p-3 text-left transition cursor-pointer">
+              <div class="text-xs text-zinc-300 truncate">{{ cat.label }}</div>
+              <div class="text-2xl font-mono font-bold tabular mt-1" :class="cat.count > 0 ? 'text-orange-400' : 'text-zinc-500'">{{ cat.count }}</div>
+            </button>
+          </div>
+
+          <div class="panel rounded-xl p-3 flex flex-wrap items-center gap-3">
+            <div class="flex rounded-lg bg-black/40 p-1 border border-white/10 text-xs">
+              <button @click="edgeView = 'table'" :class="edgeView === 'table' ? 'bg-white/15 text-white' : 'text-zinc-400'" class="px-3 py-1 rounded-md cursor-pointer">行列表视图</button>
+              <button @click="edgeView = 'card'" :class="edgeView === 'card' ? 'bg-white/15 text-white' : 'text-zinc-400'" class="px-3 py-1 rounded-md cursor-pointer">卡片视图</button>
+            </div>
+            <input v-model="edgeSearch" @input="edgePage = 1" placeholder="搜索边缘资产 Host / 标题 / 区分依据..." class="px-3.5 py-1.5 text-sm rounded-lg bg-black/40 border border-white/10 w-72 text-white placeholder-zinc-400 focus:outline-none focus:border-orange-400" />
+            <label class="flex items-center gap-2 text-xs text-zinc-200 cursor-pointer px-3 py-1.5 rounded-lg bg-black/40 border border-white/10">
+              <input type="checkbox" v-model="edgeOnlineOnly" @change="edgePage = 1" class="accent-emerald-500 cursor-pointer" />
+              <span>仅看在线</span>
+            </label>
+            <label class="flex items-center gap-2 text-xs text-zinc-200 cursor-pointer px-3 py-1.5 rounded-lg bg-black/40 border border-white/10">
+              <input type="checkbox" v-model="edgeHideIgnored" @change="edgePage = 1" class="accent-emerald-500 cursor-pointer" />
+              <span>隐藏已确认/忽略</span>
+            </label>
+            <div class="ml-auto flex items-center gap-2 text-xs text-zinc-300">
+              <span class="font-mono">共 {{ filteredEdgeAssets.length }} 条</span>
+              <div v-if="edgeTotalPages > 1" class="flex items-center gap-1">
+                <button @click="edgePage = Math.max(1, edgePage - 1)" :disabled="edgePage === 1" class="px-2 py-1 rounded bg-white/[0.06] hover:bg-white/[0.12] disabled:opacity-35 cursor-pointer">‹</button>
+                <span class="font-mono tabular px-1">{{ edgePage }}/{{ edgeTotalPages }}</span>
+                <button @click="edgePage = Math.min(edgeTotalPages, edgePage + 1)" :disabled="edgePage === edgeTotalPages" class="px-2 py-1 rounded bg-white/[0.06] hover:bg-white/[0.12] disabled:opacity-35 cursor-pointer">›</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Card Gallery View (Clean, breathable, zero eye strain) -->
+          <div v-if="edgeView === 'card'" class="grid md:grid-cols-2 xl:grid-cols-3 gap-4">
+            <div v-for="a in pagedEdgeAssets" :key="a.id" @click="openAssetDetail(a)"
+              class="panel panel-interactive rounded-xl p-4 cursor-pointer flex flex-col justify-between gap-3">
+              <div>
+                <div class="flex items-center justify-between gap-2 mb-2">
+                  <div class="flex items-center gap-2">
+                    <span v-if="a.online" :class="statusClass(a.status_code)" class="px-2 py-0.5 text-xs rounded font-mono">{{ a.status_code }}</span>
+                    <span v-else class="px-2 py-0.5 text-xs rounded bg-white/[0.06] text-zinc-400">离线</span>
+                    <span class="px-2 py-0.5 text-xs rounded bg-orange-500/15 text-orange-300 border border-orange-500/25">{{ a.edge_category }}</span>
+                  </div>
+                  <span class="font-mono text-xs font-bold tabular px-2 py-0.5 rounded bg-white/[0.05]" :class="a.edge_score >= 60 ? 'text-rose-400' : 'text-orange-400'">{{ a.edge_score }} 分</span>
+                </div>
+                <div class="font-mono text-sm text-emerald-400 font-medium truncate" :title="a.host">{{ a.host }}</div>
+                <div class="text-xs text-zinc-200 mt-1 truncate" :title="cleanTitle(a.title)">{{ cleanTitle(a.title) || '无网页标题' }}</div>
+                <div v-if="a.tech_stack" class="flex flex-wrap gap-1 mt-2">
+                  <span v-for="tech in a.tech_stack.split(', ').slice(0, 3)" :key="tech" class="px-1.5 py-0.5 text-xs rounded bg-indigo-500/15 text-indigo-300">{{ tech }}</span>
+                </div>
+              </div>
+              <div class="flex items-center justify-between pt-2.5 border-t divider text-xs gap-2">
+                <span class="text-zinc-400 truncate pr-2" :title="a.edge_reason">{{ a.edge_reason }}</span>
+                <div class="flex items-center gap-2 shrink-0" @click.stop>
+                  <button @click="toggleIgnore(a)" class="px-2 py-0.5 rounded bg-white/[0.06] hover:bg-white/[0.14] text-zinc-300 cursor-pointer">{{ a.ignored ? '恢复' : '已确认' }}</button>
+                  <a :href="(a.scheme || 'https') + '://' + a.host" target="_blank" rel="noopener" class="text-emerald-400 hover:underline">访问 ↗</a>
+                </div>
+              </div>
+            </div>
+            <div v-if="pagedEdgeAssets.length === 0" class="md:col-span-2 xl:col-span-3 panel rounded-xl py-12 text-center text-sm text-zinc-400">
+              当前筛选条件下暂无边缘资产（可取消勾选「仅看在线边缘资产」查看离线资产）
+            </div>
+          </div>
+
+          <div v-if="edgeView === 'table'" class="panel rounded-xl overflow-hidden">
+            <table class="w-full table-fixed text-sm text-left">
+              <thead class="bg-white/[0.03] text-zinc-300 text-xs uppercase tracking-wider border-b divider">
+                <tr>
+                  <th class="px-4 py-3 w-[7%] whitespace-nowrap">关注度</th>
+                  <th class="px-3 py-3 w-[13%] whitespace-nowrap">边缘分类</th>
+                  <th class="px-3 py-3 w-[28%]">Host</th>
+                  <th class="px-3 py-3 w-[22%]">状态 / 标题</th>
+                  <th class="px-3 py-3 w-[20%]">区分依据</th>
+                  <th class="px-3 py-3 w-[10%] text-right whitespace-nowrap">操作</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="a in pagedEdgeAssets" :key="a.id" @click="openAssetDetail(a)" class="group even:bg-white/[0.03] hover:bg-orange-500/[0.07] transition cursor-pointer">
+                  <td class="px-4 py-3 font-mono font-bold tabular whitespace-nowrap">
+                    <span :class="a.edge_score >= 60 ? 'text-rose-400' : a.edge_score >= 40 ? 'text-orange-400' : 'text-amber-300'">{{ a.edge_score }}</span>
+                  </td>
+                  <td class="px-3 py-3 whitespace-nowrap">
+                    <span class="px-2 py-0.5 text-xs rounded bg-orange-500/15 text-orange-300 border border-orange-500/25 whitespace-nowrap">{{ a.edge_category }}</span>
+                  </td>
+                  <td class="px-3 py-3 font-mono text-xs text-emerald-400">
+                    <div class="flex items-center gap-1.5 min-w-0">
+                      <span v-if="selectedTargetId === 0" class="px-1.5 py-0.5 text-xs font-sans rounded bg-white/[0.08] text-zinc-200 shrink-0">{{ targetNameMap[a.target_id] }}</span>
+                      <span class="truncate group-hover:underline" :title="a.host">{{ a.host }}</span>
+                    </div>
+                  </td>
+                  <td class="px-3 py-3 text-xs">
+                    <div class="flex items-center gap-1.5 min-w-0">
+                      <span v-if="a.online" :class="statusClass(a.status_code)" class="px-1.5 py-0.5 rounded font-mono shrink-0">{{ a.status_code }}</span>
+                      <span v-else class="text-zinc-400 shrink-0">离线</span>
+                      <span class="text-zinc-200 truncate" :title="cleanTitle(a.title)">{{ cleanTitle(a.title) || '-' }}</span>
+                    </div>
+                  </td>
+                  <td class="px-3 py-3 text-xs text-zinc-300 truncate" :title="a.edge_reason">{{ a.edge_reason }}</td>
+                  <td class="px-3 py-3 text-xs text-right whitespace-nowrap" @click.stop>
+                    <div class="inline-flex items-center gap-2">
+                      <button @click="toggleIgnore(a)" class="px-2 py-0.5 rounded bg-white/[0.06] hover:bg-white/[0.14] text-zinc-300 cursor-pointer">{{ a.ignored ? '恢复' : '已确认' }}</button>
+                      <a :href="(a.scheme || 'https') + '://' + a.host" target="_blank" rel="noopener" class="text-emerald-400 hover:underline">↗</a>
+                    </div>
+                  </td>
+                </tr>
+                <tr v-if="pagedEdgeAssets.length === 0">
+                  <td colspan="6" class="py-12 text-center text-sm text-zinc-400">该分类下暂无边缘资产（可取消勾选「仅看在线」查看离线资产）</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div v-if="edgeTotalPages > 1" class="flex items-center justify-end gap-2 text-xs text-zinc-300">
+            <button @click="edgePage = Math.max(1, edgePage - 1)" :disabled="edgePage === 1" class="px-3 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] disabled:opacity-40 cursor-pointer">上一页</button>
+            <span class="font-mono px-2">{{ edgePage }} / {{ edgeTotalPages }}</span>
+            <button @click="edgePage = Math.min(edgeTotalPages, edgePage + 1)" :disabled="edgePage === edgeTotalPages" class="px-3 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] disabled:opacity-40 cursor-pointer">下一页</button>
+          </div>
+        </section>
+
+        <!-- TAB 4.5: EDU Education Asset Hub -->
+        <section v-if="activeTab === 'edu'" class="space-y-5">
+          <!-- One-Click School Name -> Auto Domain Resolver -->
+          <div class="panel rounded-xl p-5 space-y-4">
+            <div class="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 class="text-base font-semibold text-white">EDU 教育资产中心（内置 {{ (eduDirLibraryAll || 31531).toLocaleString() }} 所学校 · 支持表外任意学校）</h2>
+                <p class="text-xs text-zinc-400 mt-0.5">可直接按省市和学校类别逛库建档，也可批量导入学校名单或输入任意学校名自动识别官网</p>
+              </div>
+              <div class="flex rounded-lg bg-black/50 p-1 border border-white/10 text-xs">
+                <button @click="eduSubView = 'monitored'" :class="eduSubView === 'monitored' ? 'bg-emerald-500 text-slate-950 font-semibold' : 'text-zinc-300'" class="px-3 py-1 rounded-md cursor-pointer">已建档学校 ({{ eduTargets.length }})</button>
+                <button @click="eduSubView = 'directory'; loadEduDirectory()" :class="eduSubView === 'directory' ? 'bg-emerald-500 text-slate-950 font-semibold' : 'text-zinc-300'" class="px-3 py-1 rounded-md cursor-pointer">发现学校库 ({{ (eduDirLibraryAll || 31531).toLocaleString() }})</button>
+              </div>
+            </div>
+
+            <div class="relative flex flex-wrap gap-3">
+              <div class="relative flex-1 min-w-[280px]">
+                <input v-model="eduQuery" @input="searchEduSchools" @keydown.enter="resolveEduSchool"
+                  placeholder="输入学校名称，如：湖南大学、长郡中学、某实验小学、某幼儿园..."
+                  class="w-full px-4 py-2.5 text-sm rounded-lg bg-black/50 border border-white/15 text-white placeholder-zinc-400 focus:outline-none focus:border-emerald-400" />
+                <div v-if="eduSuggestions.length > 0" class="absolute left-0 right-0 top-full mt-1 z-30 bg-[#12141B] border border-white/15 rounded-xl shadow-2xl max-h-60 overflow-y-auto divide-y divider">
+                  <button v-for="s in eduSuggestions" :key="s.name" @click="pickEduSuggestion(s)"
+                    class="w-full px-4 py-2.5 text-left hover:bg-white/[0.06] flex items-center justify-between text-xs cursor-pointer">
+                    <span class="text-zinc-100 font-medium">{{ s.name }}</span>
+                    <div class="flex items-center gap-2">
+                      <span class="px-2 py-0.5 rounded bg-indigo-500/15 text-indigo-300">{{ s.edu_type }}</span>
+                      <span v-if="s.vulns > 0" class="font-mono text-zinc-400">EDUSRC:{{ s.vulns }}</span>
+                    </div>
+                  </button>
+                </div>
+              </div>
+              <button @click="resolveEduSchool" :disabled="eduResolving"
+                class="px-5 py-2.5 text-sm font-semibold rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 shadow-lg shadow-emerald-500/20 cursor-pointer shrink-0">
+                {{ eduResolving ? '正在识别官方域名...' : '自动识别域名' }}
+              </button>
+            </div>
+
+            <div v-if="eduResolved" class="bg-emerald-500/10 border border-emerald-500/30 rounded-xl p-4 space-y-3">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div class="flex items-center gap-2.5 text-sm">
+                  <span class="font-semibold text-white">{{ eduResolved.name }}</span>
+                  <select v-model="eduResolved.edu_type" class="px-2.5 py-1 text-xs rounded-lg bg-black/50 border border-white/15 text-emerald-300 cursor-pointer">
+                    <option value="大学/高校">大学/高校</option>
+                    <option value="中学">中学</option>
+                    <option value="小学">小学</option>
+                    <option value="幼儿园">幼儿园</option>
+                    <option value="教育厅/教育局">教育厅/教育局</option>
+                    <option value="其他教育单位">其他教育单位</option>
+                  </select>
+                </div>
+                <button @click="eduResolved = null" class="text-xs text-zinc-400 hover:text-white cursor-pointer">取消</button>
+              </div>
+              <div class="flex flex-wrap items-center gap-2 text-xs">
+                <span class="text-zinc-300">识别到的候选根域名：</span>
+                <button v-for="cand in eduResolved.candidates" :key="cand" @click="eduSelectedDomain = cand"
+                  :class="eduSelectedDomain === cand ? 'bg-emerald-500 text-slate-950 font-semibold' : 'bg-black/40 text-emerald-300 border border-emerald-500/30'"
+                  class="px-2.5 py-1 rounded-md font-mono cursor-pointer transition">
+                  {{ cand }}<span v-if="eduResolved.titles && eduResolved.titles[cand]" class="font-sans opacity-80 ml-1">({{ eduResolved.titles[cand] }})</span>
+                </button>
+                <span v-if="!eduResolved.candidates || eduResolved.candidates.length === 0" class="text-amber-300">未自动搜到官网域名，请手动填写：</span>
+              </div>
+              <div v-if="eduResolved.warning" class="text-xs text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded-lg px-3 py-2">
+                ⚠️ {{ eduResolved.warning }}
+              </div>
+              <div class="flex flex-wrap items-center gap-3">
+                <input v-model="eduSelectedDomain" placeholder="确认或手动输入根域名，如 hnu.edu.cn" class="flex-1 min-w-[220px] px-3.5 py-2 text-sm font-mono rounded-lg bg-black/50 border border-white/15 text-white focus:outline-none focus:border-emerald-400" />
+                <button @click="createEduTarget" class="px-4 py-2 text-sm font-semibold rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 cursor-pointer">确认建档并立即巡检</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Sub-View A: Monitored Schools -->
+          <template v-if="eduSubView === 'monitored'">
+          <!-- 6 Education Institution Category Filter Cards -->
+          <div class="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-7 gap-3">
+            <button v-for="cat in eduTypeCards" :key="cat.key" @click="eduTypeFilter = cat.key"
+              :class="eduTypeFilter === cat.key ? 'bg-emerald-500/15 border-emerald-500/50 text-white' : 'panel text-zinc-300 hover:border-white/20'"
+              class="border rounded-xl p-3 text-left transition cursor-pointer">
+              <div class="text-xs text-zinc-300 truncate">{{ cat.label }}</div>
+              <div class="text-2xl font-mono font-bold tabular mt-1" :class="cat.count > 0 ? 'text-emerald-400' : 'text-zinc-500'">{{ cat.count }}</div>
+            </button>
+          </div>
+
+          <!-- One-School-One-Block Cards -->
+          <div class="grid gap-4" :class="filteredEduTargets.length === 1 ? 'grid-cols-1' : filteredEduTargets.length === 2 ? 'grid-cols-1 md:grid-cols-2' : 'grid-cols-1 md:grid-cols-2 xl:grid-cols-3'">
+            <div v-for="t in filteredEduTargets" :key="t.id" @click="drillIntoTarget(t.id, 'assets')"
+              class="panel panel-interactive rounded-xl p-4 cursor-pointer flex flex-col justify-between gap-3.5">
+              <div>
+                <div class="flex items-start justify-between gap-2">
+                  <div class="min-w-0">
+                    <div class="flex items-center gap-2">
+                      <span class="w-2 h-2 rounded-full shrink-0" :class="t.scanning ? 'bg-emerald-400 animate-pulse' : 'bg-zinc-400'"></span>
+                      <h3 class="font-semibold text-white text-base truncate">{{ t.name }}</h3>
+                    </div>
+                    <div class="flex items-center gap-2 mt-1">
+                      <span class="px-2 py-0.5 text-xs rounded bg-indigo-500/15 text-indigo-300 border border-indigo-500/25">{{ t.edu_type || '大学/高校' }}</span>
+                      <span class="font-mono text-xs text-zinc-300">{{ t.root_domain }}</span>
+                    </div>
+                  </div>
+                  <span v-if="t.scanning" class="px-2.5 py-0.5 text-xs rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 shrink-0">巡检中</span>
+                  <span v-else-if="t.events_24h > 0" class="px-2.5 py-0.5 text-xs font-mono rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30 shrink-0">24h +{{ t.events_24h }}</span>
+                </div>
+
+                <div v-if="t.scanning && t.progress" class="mt-3 bg-black/40 border border-emerald-500/20 rounded-lg p-2.5">
+                  <div class="flex justify-between text-xs text-emerald-300 mb-1"><span>{{ t.progress.stage }}</span><span class="font-mono">{{ t.progress.percent }}%</span></div>
+                  <div class="w-full h-1.5 bg-zinc-800 rounded-full overflow-hidden"><div class="h-full bg-emerald-400 transition-all" :style="{ width: t.progress.percent + '%' }"></div></div>
+                </div>
+
+                <div class="grid grid-cols-3 gap-2 mt-3.5 pt-3 border-t divider">
+                  <div><div class="text-xs text-zinc-300">全校资产</div><div class="text-lg font-mono font-semibold tabular mt-0.5" :class="t.asset_count > 0 ? 'text-white' : 'text-zinc-500'">{{ t.asset_count }}</div></div>
+                  <div><div class="text-xs text-zinc-300">在线 Web</div><div class="text-lg font-mono font-semibold tabular mt-0.5" :class="t.online_count > 0 ? 'text-emerald-400' : 'text-zinc-500'">{{ t.online_count }}</div></div>
+                  <div><div class="text-xs text-zinc-300">边缘资产</div><div class="text-lg font-mono font-semibold tabular mt-0.5" :class="t.edge_count > 0 ? 'text-orange-400' : 'text-zinc-500'">{{ t.edge_count }}</div></div>
+                </div>
+              </div>
+
+              <div class="flex items-center justify-between pt-3 border-t divider text-xs">
+                <span class="text-zinc-400 font-mono">{{ t.last_scan_at ? formatShortTime(t.last_scan_at) : '尚未巡检' }}</span>
+                <div class="flex items-center gap-2" @click.stop>
+                  <span v-if="!t.enabled" class="px-2 py-0.5 rounded bg-zinc-800 text-zinc-400 border border-white/10">已暂停</span>
+                  <button @click="drillIntoTarget(t.id, 'edge')" class="px-2.5 py-1 rounded-md bg-white/[0.06] hover:bg-white/[0.12] text-zinc-200 border border-white/10 cursor-pointer">边缘</button>
+                  <button @click="openEditModal(t)" class="px-2.5 py-1 rounded-md bg-white/[0.06] hover:bg-white/[0.12] text-zinc-200 border border-white/10 cursor-pointer">编辑</button>
+                  <button v-if="!t.scanning" @click="triggerScan(t.id)" class="px-2.5 py-1 rounded-md bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/35 cursor-pointer">巡检</button>
+                  <button @click="deleteTarget(t.id)" class="px-2.5 py-1 rounded-md bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 border border-rose-500/25 cursor-pointer">删除</button>
+                </div>
+              </div>
+            </div>
+            <div v-if="filteredEduTargets.length === 0" class="panel rounded-xl py-12 text-center text-sm text-zinc-400">
+              该教育类别下暂无已建档学校，请切到「发现学校库」逛一逛或直接在上方搜索建档
+            </div>
+          </div>
+          </template>
+
+          <!-- Sub-View B: Browsable 3,985 School Directory (Filter by Category + Province) -->
+          <template v-if="eduSubView === 'directory'">
+            <div class="panel rounded-xl p-4 space-y-3">
+              <!-- School Type Pills -->
+              <div class="flex flex-wrap items-center gap-2 text-xs">
+                <span class="text-zinc-400 mr-1">学校类别：</span>
+                <button v-for="tp in ['all', '大学/高校', '中学', '小学', '幼儿园', '教育厅/教育局', '其他教育单位']" :key="tp"
+                  @click="eduDirType = tp; eduDirPage = 1; loadEduDirectory()"
+                  :class="eduDirType === tp ? 'bg-emerald-500 text-slate-950 font-semibold' : 'bg-black/40 text-zinc-300 border border-white/10 hover:border-white/25'"
+                  class="px-2.5 py-1 rounded-lg cursor-pointer transition">{{ tp === 'all' ? '全部类别' : tp }}</button>
+              </div>
+              <!-- Province Pills -->
+              <div class="flex flex-wrap items-center gap-2 text-xs">
+                <span class="text-zinc-400 mr-1">热门省市：</span>
+                <button v-for="pv in ['all', '湖南', '北京', '上海', '广东', '浙江', '江苏', '湖北', '四川', '山东', '陕西', '河南']" :key="pv"
+                  @click="eduDirProvince = pv; eduDirPage = 1; loadEduDirectory()"
+                  :class="eduDirProvince === pv ? 'bg-indigo-500 text-white font-semibold' : 'bg-black/40 text-zinc-300 border border-white/10 hover:border-white/25'"
+                  class="px-2.5 py-1 rounded-lg cursor-pointer transition">{{ pv === 'all' ? '全国' : pv }}</button>
+              </div>
+              <!-- Search + Filter + Import + Pagination -->
+              <div class="flex flex-wrap items-center justify-between gap-3 pt-2 border-t divider">
+                <div class="flex flex-wrap items-center gap-3">
+                  <input v-model="eduDirQuery" @input="eduDirPage = 1; loadEduDirectory()" placeholder="在库内筛选关键词..." class="px-3.5 py-1.5 text-sm rounded-lg bg-black/40 border border-white/10 w-56 text-white placeholder-zinc-400 focus:outline-none focus:border-emerald-400" />
+                  <label class="flex items-center gap-1.5 text-xs text-zinc-300 cursor-pointer select-none">
+                    <input type="checkbox" v-model="eduDirHasDomainOnly" @change="eduDirPage = 1; loadEduDirectory()" class="accent-emerald-500" />
+                    仅看自带官网
+                  </label>
+                  <button @click="showEduImportModal = true" class="px-3 py-1.5 text-xs font-medium rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 cursor-pointer transition">
+                    + 批量导入学校名单 (CSV/TXT)
+                  </button>
+                </div>
+                <div class="flex items-center gap-2 text-xs text-zinc-300">
+                  <span class="font-mono">匹配 {{ eduDirTotal.toLocaleString() }} 所</span>
+                  <button @click="eduDirPage = Math.max(1, eduDirPage - 1); loadEduDirectory()" :disabled="eduDirPage <= 1" class="px-2.5 py-1 rounded bg-white/[0.06] hover:bg-white/[0.12] disabled:opacity-35 cursor-pointer">上一页</button>
+                  <span class="font-mono">{{ eduDirPage }} / {{ Math.max(1, Math.ceil(eduDirTotal / 24)) }}</span>
+                  <button @click="eduDirPage++; loadEduDirectory()" :disabled="eduDirPage >= Math.ceil(eduDirTotal / 24)" class="px-2.5 py-1 rounded bg-white/[0.06] hover:bg-white/[0.12] disabled:opacity-35 cursor-pointer">下一页</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="grid md:grid-cols-2 xl:grid-cols-3 gap-3">
+              <div v-for="s in eduDirItems" :key="s.name" class="panel rounded-xl p-3.5 flex items-center justify-between gap-3">
+                <div class="min-w-0">
+                  <div class="font-medium text-white text-sm truncate" :title="s.name">{{ s.name }}</div>
+                  <div class="flex flex-wrap items-center gap-1.5 mt-1 text-xs">
+                    <span class="px-2 py-0.5 rounded bg-indigo-500/15 text-indigo-300">{{ s.edu_type }}</span>
+                    <span v-if="s.province" class="px-1.5 py-0.5 rounded bg-white/[0.06] text-zinc-300">{{ s.province }}</span>
+                    <span v-if="s.domain" class="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 font-mono">{{ s.domain }}</span>
+                    <span v-if="s.vulns > 0" class="font-mono text-zinc-400">EDUSRC {{ s.vulns }}</span>
+                    <span v-if="s.custom" class="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300">自定义</span>
+                  </div>
+                </div>
+                <span v-if="monitoredSchoolNames.has(s.name)" class="px-2.5 py-1 text-xs rounded-md bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 shrink-0">已建档</span>
+                <button v-else @click="pickEduSuggestion(s)" class="px-3 py-1 text-xs font-medium rounded-md bg-white/[0.08] hover:bg-emerald-500 hover:text-slate-950 text-zinc-100 border border-white/10 transition cursor-pointer shrink-0">识别建档</button>
+              </div>
+            </div>
+          </template>
+        </section>
+
+        <!-- TAB 5: Plugins & Settings (3x3 Symmetric Grid, Persistent Labels, Single Unified Save) -->
+        <section v-if="activeTab === 'plugins'" class="space-y-4">
+          <div class="grid md:grid-cols-2 gap-4">
+            <div class="panel rounded-xl p-5">
+              <h3 class="text-sm font-semibold text-white mb-1">内置被动采集源 (9 免费源 + Subfinder)</h3>
+              <p class="text-xs text-zinc-300 mb-3.5">并发运行并自动去重，无需配置 Key：</p>
+              <div class="grid grid-cols-3 gap-2 text-xs">
+                <div v-for="p in freePlugins" :key="p" class="flex justify-between items-center bg-black/40 px-2.5 py-2 rounded-lg border border-white/10">
+                  <span class="text-zinc-200 truncate pr-1">{{ p }}</span>
+                  <span class="text-emerald-400 font-mono text-xs shrink-0">ON</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="panel rounded-xl p-5">
+              <h3 class="text-sm font-semibold text-white mb-1">国内空间测绘引擎（可选）</h3>
+              <p class="text-xs text-zinc-300 mb-3.5">填入 API Key 后自动补充历史测绘资产：</p>
+              <div class="space-y-3 text-xs">
+                <div class="grid grid-cols-2 gap-3">
+                  <div>
+                    <label class="block text-zinc-300 mb-1">FOFA Email</label>
+                    <input v-model="pluginCfg.fofa_email" placeholder="user@example.com" class="w-full px-3 py-1.5 rounded-lg bg-black/40 border border-white/10 text-white focus:outline-none focus:border-emerald-400" />
+                  </div>
+                  <div>
+                    <label class="block text-zinc-300 mb-1">FOFA Key</label>
+                    <input v-model="pluginCfg.fofa_key" type="password" placeholder="API Key" class="w-full px-3 py-1.5 rounded-lg bg-black/40 border border-white/10 text-white focus:outline-none focus:border-emerald-400" />
+                  </div>
+                </div>
+                <div class="grid grid-cols-2 gap-3">
+                  <div>
+                    <label class="block text-zinc-300 mb-1">奇安信 Hunter Key</label>
+                    <input v-model="pluginCfg.hunter_key" type="password" placeholder="Hunter API Key" class="w-full px-3 py-1.5 rounded-lg bg-black/40 border border-white/10 text-white focus:outline-none focus:border-emerald-400" />
+                  </div>
+                  <div>
+                    <label class="block text-zinc-300 mb-1">360 Quake Token</label>
+                    <input v-model="pluginCfg.quake_key" type="password" placeholder="Quake Token" class="w-full px-3 py-1.5 rounded-lg bg-black/40 border border-white/10 text-white focus:outline-none focus:border-emerald-400" />
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="panel rounded-xl p-5">
+            <h3 class="text-sm font-semibold text-white mb-3.5">高级探测、海外源代理与每日汇总日报</h3>
+            <div class="grid md:grid-cols-2 gap-5 text-xs">
+              <div class="space-y-3">
+                <label class="flex items-center gap-3 cursor-pointer bg-black/40 p-3 rounded-lg border border-white/10">
+                  <input type="checkbox" v-model="pluginCfg.enable_extra_ports" class="w-4 h-4 accent-emerald-500 cursor-pointer" />
+                  <div>
+                    <div class="text-zinc-100 font-medium">开启常用非标 Web 端口探测</div>
+                    <div class="text-zinc-400 mt-0.5">自动探测 8080 / 8443 / 8000 / 8888 / 9000</div>
+                  </div>
+                </label>
+                <label class="flex items-center gap-3 cursor-pointer bg-black/40 p-3 rounded-lg border border-white/10">
+                  <input type="checkbox" v-model="pluginCfg.auto_screenshot" class="w-4 h-4 accent-emerald-500 cursor-pointer" />
+                  <div>
+                    <div class="text-zinc-100 font-medium">巡检后自动截取重点/边缘在线资产快照</div>
+                    <div class="text-zinc-400 mt-0.5">后台异步为星标、新变动及高关注边缘站点自动生成截图</div>
+                  </div>
+                </label>
+                <div>
+                  <label class="block text-zinc-300 mb-1">海外被动源独立代理（仅用于海外源，目标探测走直连）</label>
+                  <input v-model="pluginCfg.source_proxy" placeholder="例如：http://127.0.0.1:7890" class="w-full px-3 py-2 rounded-lg bg-black/40 border border-white/10 text-white font-mono focus:outline-none focus:border-emerald-400" />
+                </div>
+              </div>
+              <div class="space-y-3">
+                <label class="flex items-center gap-3 cursor-pointer bg-black/40 p-3 rounded-lg border border-white/10">
+                  <input type="checkbox" v-model="digestEnabled" class="w-4 h-4 accent-emerald-500 cursor-pointer" />
+                  <div class="flex-1 flex items-center justify-between">
+                    <span class="text-zinc-100 font-medium">开启每日定时汇总日报</span>
+                    <span v-if="digestEnabled" class="flex items-center gap-1.5">
+                      <span class="text-zinc-300">每天</span>
+                      <input v-model.number="digestHourInput" type="number" min="0" max="23" class="w-14 px-2 py-0.5 rounded bg-zinc-900 border border-white/15 text-white font-mono text-center" />
+                      <span class="text-zinc-300">点</span>
+                    </span>
+                  </div>
+                </label>
+                <div>
+                  <label class="block text-zinc-300 mb-1">每日日报 Webhook（飞书 / 钉钉 / 企微）</label>
+                  <input v-model="pluginCfg.digest_webhook_url" placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/..." class="w-full px-3 py-2 rounded-lg bg-black/40 border border-white/10 text-white focus:outline-none focus:border-emerald-400" />
+                </div>
+              </div>
+            </div>
+            <div class="flex items-center justify-between gap-2.5 mt-5 pt-4 border-t divider">
+              <button @click="cleanupDB" class="px-3.5 py-2 text-xs rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 border border-rose-500/25 cursor-pointer">清理 30 天前旧日志并压缩 DB</button>
+              <div class="flex items-center gap-2.5">
+                <button @click="sendDigestNow" class="px-3.5 py-2 text-xs rounded-lg bg-white/[0.08] hover:bg-white/[0.14] text-zinc-100 border border-white/10 cursor-pointer">立即测试推送日报</button>
+                <button @click="saveSettings" class="px-5 py-2 text-xs font-semibold rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 shadow-lg shadow-emerald-500/20 cursor-pointer">保存全部设置</button>
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
+    </main>
+
+    <!-- Asset Detail Drawer (Complete fields, Open URL + Copy Host, no empty noise rows) -->
+    <div v-if="selectedAsset" class="fixed inset-0 bg-black/75 backdrop-blur-sm flex justify-end z-50" @click.self="selectedAsset = null">
+      <div class="bg-[#0F1117] border-l divider w-full max-w-2xl h-full overflow-y-auto p-6">
+        <div class="flex items-center justify-between border-b divider pb-4 mb-4">
+          <div class="min-w-0 pr-2">
+            <h2 class="text-base font-mono text-emerald-400 font-semibold truncate">{{ selectedAsset.host }}</h2>
+            <div class="text-xs text-zinc-400 mt-0.5">{{ targetNameMap[selectedAsset.target_id] || '' }} · {{ selectedAsset.edge_category }} ({{ selectedAsset.edge_score }}分)</div>
+          </div>
+          <button @click="selectedAsset = null" class="px-2 py-1 text-sm text-zinc-400 hover:text-white cursor-pointer">✕</button>
+        </div>
+
+        <!-- Quick Actions -->
+        <div class="flex flex-wrap items-center gap-2 mb-4">
+          <a :href="(selectedAsset.scheme || 'https') + '://' + selectedAsset.host" target="_blank" rel="noopener"
+            class="px-3 py-1.5 text-xs rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 cursor-pointer">↗ 访问站点</a>
+          <button @click="copyText(selectedAsset.host)" class="px-3 py-1.5 text-xs rounded-lg bg-white/[0.07] hover:bg-white/[0.13] text-zinc-200 border border-white/10 cursor-pointer">复制域名</button>
+          <button @click="toggleIgnore(selectedAsset)" class="px-3 py-1.5 text-xs rounded-lg bg-white/[0.07] hover:bg-white/[0.13] text-zinc-200 border border-white/10 cursor-pointer">{{ selectedAsset.ignored ? '取消忽略' : '标记已确认' }}</button>
+          <button @click="captureShot(selectedAsset)" :disabled="capturingShot" class="px-3 py-1.5 text-xs rounded-lg bg-indigo-500/20 hover:bg-indigo-500/30 text-indigo-300 border border-indigo-500/30 cursor-pointer">
+            {{ capturingShot ? '截图中...' : '截取视觉快照' }}
+          </button>
+        </div>
+
+        <!-- Asset Notes / Owner -->
+        <div class="mb-4 flex gap-2">
+          <input v-model="selectedAsset.notes" placeholder="添加备注 / 归属部门 / 整改状态..." class="flex-1 px-3 py-1.5 text-xs rounded-lg bg-black/40 border border-white/10 text-white placeholder-zinc-400 focus:outline-none focus:border-emerald-400" />
+          <button @click="saveNotes(selectedAsset)" class="px-3 py-1.5 text-xs rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold cursor-pointer">保存备注</button>
+        </div>
+
+        <div v-if="selectedAsset.screenshot" class="mb-4">
+          <div class="flex items-center justify-between text-xs text-zinc-400 mb-1.5">
+            <span>视觉快照（点击图片全屏放大）</span>
+            <a :href="selectedAsset.screenshot" target="_blank" rel="noopener" class="text-emerald-400 hover:underline">↗ 新标签看原图</a>
+          </div>
+          <div @click="openLightbox(selectedAsset.screenshot)" class="relative group cursor-zoom-in rounded-xl overflow-hidden border border-white/15 hover:border-emerald-400/60 transition">
+            <img :src="selectedAsset.screenshot + '?t=' + shotBust" class="w-full block" />
+            <div class="absolute inset-0 bg-black/45 opacity-0 group-hover:opacity-100 transition flex items-center justify-center">
+              <span class="px-3.5 py-1.5 rounded-full bg-zinc-900/90 border border-white/20 text-xs text-white font-medium shadow-lg">点击全屏放大查看</span>
+            </div>
+          </div>
+        </div>
+        <div v-else-if="capturingShot && selectedAsset.online" class="mb-4 p-4 rounded-xl bg-indigo-500/10 border border-indigo-500/25 text-xs text-indigo-300 flex items-center gap-2.5">
+          <span class="w-2 h-2 rounded-full bg-indigo-400 animate-pulse"></span>
+          <span>正在自动生成该站点的视觉快照，请稍候...</span>
+        </div>
+        <div v-if="selectedAsset.dangling_cname" class="mb-4 p-3 rounded-lg bg-rose-500/15 border border-rose-500/30 text-xs text-rose-300">
+          悬空 CNAME 风险：{{ selectedAsset.dangling_cname }}
+        </div>
+
+        <div class="space-y-2.5 text-xs mb-6 bg-black/40 border border-white/10 rounded-xl p-4">
+          <div class="flex justify-between gap-4"><span class="text-zinc-400 shrink-0">HTTP 状态</span><span class="font-mono text-emerald-400">{{ selectedAsset.online ? selectedAsset.status_code : '离线' }}</span></div>
+          <div v-if="cleanTitle(selectedAsset.title)" class="flex justify-between gap-4"><span class="text-zinc-400 shrink-0">网页标题</span><span class="text-zinc-200 text-right">{{ cleanTitle(selectedAsset.title) }}</span></div>
+          <div v-if="dedupIPs(selectedAsset.ips)" class="flex justify-between gap-4"><span class="text-zinc-400 shrink-0">IP 地址</span><span class="font-mono text-zinc-200 text-right">{{ dedupIPs(selectedAsset.ips) }}</span></div>
+          <div v-if="selectedAsset.cname" class="flex justify-between gap-4"><span class="text-zinc-400 shrink-0">CNAME</span><span class="font-mono text-zinc-200 truncate">{{ selectedAsset.cname }}</span></div>
+          <div v-if="selectedAsset.tech_stack" class="flex justify-between gap-4"><span class="text-zinc-400 shrink-0">Web 指纹</span><span class="text-indigo-300 text-right">{{ selectedAsset.tech_stack }}</span></div>
+          <div v-if="selectedAsset.dom_hash" class="flex justify-between gap-4"><span class="text-zinc-400 shrink-0">DOM 哈希</span><span class="font-mono text-zinc-200">{{ selectedAsset.dom_hash }}</span></div>
+          <div v-if="selectedAsset.favicon_hash" class="flex justify-between gap-4"><span class="text-zinc-400 shrink-0">Favicon Hash</span><span class="font-mono text-amber-300">{{ selectedAsset.favicon_hash }}</span></div>
+          <div v-if="selectedAsset.cert_issuer" class="flex justify-between gap-4"><span class="text-zinc-400 shrink-0">TLS 颁发者</span><span class="text-zinc-200">{{ selectedAsset.cert_issuer }}</span></div>
+          <div v-if="selectedAsset.cert_not_after" class="flex justify-between gap-4"><span class="text-zinc-400 shrink-0">证书到期日</span><span class="font-mono text-zinc-200">{{ selectedAsset.cert_not_after.slice(0, 10) }}</span></div>
+          <div v-if="selectedAsset.cert_sans" class="pt-2 border-t divider">
+            <div class="text-zinc-400 mb-1">TLS SAN</div>
+            <div class="font-mono text-zinc-300 break-all">{{ selectedAsset.cert_sans }}</div>
+          </div>
+          <div v-if="selectedAsset.txt_records" class="pt-2 border-t divider">
+            <div class="text-zinc-400 mb-1">DNS TXT</div>
+            <div class="font-mono text-zinc-300 break-all">{{ selectedAsset.txt_records }}</div>
+          </div>
+        </div>
+
+        <h3 class="text-xs font-semibold text-zinc-400 uppercase mb-3">历史变动时间线</h3>
+        <div class="space-y-2.5 border-l border-white/10 pl-3.5 text-xs">
+          <div v-for="ev in selectedAssetEvents" :key="ev.id">
+            <div class="text-zinc-400 font-mono">{{ formatShortTime(ev.created_at) }}</div>
+            <div class="text-zinc-200 mt-0.5"><span class="font-mono text-amber-300">[{{ ev.event_type }}]</span> {{ formatEventSummary(ev) }}</div>
+          </div>
+          <div v-if="selectedAssetEvents.length === 0" class="text-zinc-400">暂无历史变动记录</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Add / Edit Target Modal -->
+    <div v-if="showModal" class="fixed inset-0 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4 z-50" @click.self="showModal = false">
+      <div class="panel rounded-xl max-w-md w-full p-6">
+        <h2 class="text-base font-semibold text-white mb-4">{{ editingTargetId ? '编辑授权监控目标' : '添加授权监控目标' }}</h2>
+        <div class="space-y-3.5 text-sm">
+          <div>
+            <label class="block text-xs text-zinc-300 mb-1">目标名称</label>
+            <input v-model="form.name" placeholder="例如：湖南农业大学" class="w-full px-3.5 py-2 rounded-lg bg-black/40 border border-white/10 text-white focus:outline-none focus:border-emerald-400" />
+          </div>
+          <div>
+            <label class="block text-xs text-zinc-300 mb-1">授权根域名 *</label>
+            <input v-model="form.root_domain" :disabled="!!editingTargetId" placeholder="例如：example.edu.cn" class="w-full px-3.5 py-2 rounded-lg bg-black/40 border border-white/10 text-white font-mono disabled:opacity-50 focus:outline-none focus:border-emerald-400" />
+          </div>
+          <div>
+            <label class="block text-xs text-zinc-300 mb-1">排除关键词（可选，逗号分隔）</label>
+            <input v-model="form.exclude_list" placeholder="cdn,static" class="w-full px-3.5 py-2 rounded-lg bg-black/40 border border-white/10 text-white focus:outline-none focus:border-emerald-400" />
+          </div>
+          <div class="grid grid-cols-2 gap-3">
+            <div>
+              <label class="block text-xs text-zinc-300 mb-1">巡检周期（小时）</label>
+              <input v-model.number="form.interval_hours" type="number" min="1" class="w-full px-3.5 py-2 rounded-lg bg-black/40 border border-white/10 text-white font-mono" />
+            </div>
+            <div class="flex items-end pb-1.5">
+              <label class="flex items-center gap-2 text-xs text-zinc-200 cursor-pointer">
+                <input type="checkbox" v-model="form.enabled" class="w-4 h-4 accent-emerald-500 cursor-pointer" />
+                <span>启用定时巡检</span>
+              </label>
+            </div>
+          </div>
+          <div>
+            <label class="block text-xs text-zinc-300 mb-1">Webhook 地址（可选，飞书/钉钉/企微）</label>
+            <div class="flex gap-2">
+              <input v-model="form.webhook_url" placeholder="https://open.feishu.cn/..." class="flex-1 px-3 py-2 rounded-lg bg-black/40 border border-white/10 text-white focus:outline-none focus:border-emerald-400" />
+              <button @click="testWebhook(form.webhook_url)" type="button" class="px-3 py-2 text-xs rounded-lg bg-white/[0.08] hover:bg-white/[0.14] text-zinc-100 border border-white/10 cursor-pointer shrink-0">测试推送</button>
+            </div>
+          </div>
+        </div>
+        <div class="flex justify-end gap-2.5 mt-6">
+          <button @click="showModal = false" class="px-3.5 py-2 text-sm rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-zinc-200 cursor-pointer">取消</button>
+          <button @click="saveTarget" class="px-4 py-2 text-sm font-semibold rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 cursor-pointer">保存目标</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Screenshot Lightbox Modal -->
+    <div v-if="lightboxShot" class="fixed inset-0 bg-black/90 backdrop-blur-md z-[60] flex flex-col p-4" @click.self="lightboxShot = ''">
+      <div class="flex items-center justify-between px-4 py-2.5 bg-zinc-900/90 border border-white/10 rounded-xl mb-3 shrink-0">
+        <span class="text-xs font-mono text-emerald-400 truncate">{{ selectedAsset ? selectedAsset.host : '' }} · 视觉快照预览</span>
+        <div class="flex items-center gap-2">
+          <button @click="lightboxActualSize = !lightboxActualSize" class="px-3 py-1 text-xs rounded-lg bg-white/[0.08] hover:bg-white/[0.15] text-zinc-200 border border-white/10 cursor-pointer">
+            {{ lightboxActualSize ? '自适应窗口' : '1:1 原始像素' }}
+          </button>
+          <a :href="lightboxShot" target="_blank" rel="noopener" class="px-3 py-1 text-xs rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/30">↗ 新标签打开</a>
+          <button @click="lightboxShot = ''" class="px-3 py-1 text-xs rounded-lg bg-white/[0.08] hover:bg-rose-500/20 text-zinc-200 hover:text-rose-300 cursor-pointer">关闭 (Esc)</button>
+        </div>
+      </div>
+      <div class="flex-1 overflow-auto flex items-center justify-center" @click.self="lightboxShot = ''">
+        <img :src="lightboxShot + '?t=' + shotBust"
+          :class="lightboxActualSize ? 'max-w-none max-h-none cursor-zoom-out' : 'max-w-[92vw] max-h-[84vh] object-contain cursor-zoom-in'"
+          @click="lightboxActualSize = !lightboxActualSize"
+          class="rounded-xl border border-white/15 shadow-2xl" />
+      </div>
+    </div>
+
+    <!-- Custom School Import Modal -->
+    <div v-if="showEduImportModal" class="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4" @click.self="showEduImportModal = false">
+      <div class="bg-[#12141B] border border-white/15 rounded-2xl w-full max-w-xl p-6 space-y-4 shadow-2xl">
+        <div class="flex items-center justify-between">
+          <h3 class="text-base font-semibold text-white">批量导入自定义学校名单</h3>
+          <button @click="showEduImportModal = false" class="text-zinc-400 hover:text-white cursor-pointer">✕</button>
+        </div>
+        <p class="text-xs text-zinc-400 leading-relaxed">
+          支持上传 <code class="text-emerald-300">.csv</code> / <code class="text-emerald-300">.txt</code> 或直接粘贴文本，每行一所学校。<br />
+          格式：<code class="text-zinc-200">学校名称</code> 或 <code class="text-zinc-200">学校名称,类别,省份,官网域名</code>（后三列可选，留空将自动分类）。
+        </p>
+        <div class="flex items-center gap-3">
+          <label class="px-3 py-1.5 text-xs rounded-lg bg-white/[0.08] hover:bg-white/[0.14] text-zinc-100 border border-white/15 cursor-pointer">
+            选择 CSV / TXT 文件
+            <input type="file" accept=".csv,.txt" @change="handleEduImportFile" class="hidden" />
+          </label>
+          <span class="text-xs text-zinc-400">导入后自动持久化到本地数据库</span>
+        </div>
+        <textarea v-model="eduImportText" rows="8"
+          placeholder="示例：&#10;长沙市雅礼中学&#10;湖南省实验小学,小学,湖南,hnsyx.edu.cn&#10;长沙麓山国际实验学校,中学,湖南"
+          class="w-full px-3.5 py-2.5 text-xs font-mono rounded-xl bg-black/50 border border-white/15 text-white placeholder-zinc-500 focus:outline-none focus:border-emerald-400"></textarea>
+        <div class="flex justify-end gap-2.5 pt-1">
+          <button @click="showEduImportModal = false" class="px-4 py-2 text-xs rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-zinc-300 cursor-pointer">取消</button>
+          <button @click="submitEduImport" :disabled="eduImporting" class="px-4 py-2 text-xs font-semibold rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 cursor-pointer">
+            {{ eduImporting ? '正在导入...' : '确认导入并入库' }}
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Toast Notification -->
+    <div v-if="toastMsg" class="fixed bottom-5 right-5 z-50 px-4 py-2.5 rounded-xl bg-zinc-900 border border-emerald-500/40 text-sm text-emerald-300 shadow-2xl">
+      {{ toastMsg }}
+    </div>
+  </div>
+
+  <script>
+    const { createApp, ref, computed, onMounted } = Vue;
+    createApp({
+      setup() {
+        const activeTab = ref('overview');
+        const selectedTargetId = ref(0);
+        const lastRefreshed = ref('');
+        const toastMsg = ref('');
+        const targets = ref([]);
+        const events = ref([]);
+        const assets = ref([]);
+        const scans = ref([]);
+        const pluginCfg = ref({ fofa_email: '', fofa_key: '', hunter_key: '', quake_key: '', enable_extra_ports: true, auto_screenshot: true, daily_digest_hour: 9, digest_webhook_url: '', source_proxy: '' });
+        const digestEnabled = ref(true);
+        const digestHourInput = ref(9);
+        const showModal = ref(false);
+        const editingTargetId = ref(0);
+        const form = ref({ name: '', root_domain: '', exclude_list: '', interval_hours: 24, webhook_url: '', enabled: true });
+        const selectedAsset = ref(null);
+        const selectedAssetEvents = ref([]);
+        const lightboxShot = ref('');
+        const lightboxActualSize = ref(false);
+        const shotBust = ref(Date.now());
+
+        const eventSearch = ref('');
+        const eventTypeFilter = ref('');
+        const eventPage = ref(1);
+        const assetView = ref('host');
+        const assetSearch = ref('');
+        const assetStatusFilter = ref('all');
+        const assetPage = ref(1);
+        const foldDuplicates = ref(true);
+        const capturingShot = ref(false);
+        const edgeCatFilter = ref('all');
+        const edgeSearch = ref('');
+        const edgePage = ref(1);
+        const edgeView = ref('table');
+        const edgeOnlineOnly = ref(true);
+        const edgeHideIgnored = ref(true);
+        const eduQuery = ref('');
+        const eduSuggestions = ref([]);
+        const eduResolving = ref(false);
+        const eduResolved = ref(null);
+        const eduSelectedDomain = ref('');
+        const eduTypeFilter = ref('all');
+        const eduSubView = ref('monitored');
+        const eduDirType = ref('all');
+        const eduDirProvince = ref('all');
+        const eduDirQuery = ref('');
+        const eduDirHasDomainOnly = ref(false);
+        const eduDirPage = ref(1);
+        const eduDirItems = ref([]);
+        const eduDirTotal = ref(0);
+        const eduDirLibraryAll = ref(31531);
+        const showEduImportModal = ref(false);
+        const eduImportText = ref('');
+        const eduImporting = ref(false);
+        const pageSize = 24;
+
+        const freePlugins = ['IP138', 'URLScan', 'RapidDNS', 'crt.sh', 'HackerTarget', 'Anubis', 'AlienVault', 'CertSpotter', 'Wayback', 'SubdomainCenter'];
+
+        function showToast(msg) {
+          toastMsg.value = msg;
+          setTimeout(() => { if (toastMsg.value === msg) toastMsg.value = ''; }, 2600);
+        }
+
+        function dedupIPs(raw) {
+          if (!raw) return '';
+          return [...new Set(raw.split(',').map(x => x.trim()).filter(Boolean))].join(', ');
+        }
+
+        function cleanTitle(raw) {
+          if (!raw) return '';
+          const cleaned = raw.replace(/&nbsp;/gi, ' ').replace(/&amp;/gi, '&').replace(/&lt;/gi, '<').replace(/&gt;/gi, '>').replace(/\s+/g, ' ').trim();
+          const badCount = (cleaned.match(/\uFFFD/g) || []).length;
+          if (badCount >= 2) return '[非 UTF-8 编码标题]';
+          return cleaned;
+        }
+
+        function copyText(txt) {
+          navigator.clipboard?.writeText(txt);
+          showToast('已复制：' + txt);
+        }
+
+        const targetNameMap = computed(() => {
+          const m = {};
+          for (const t of targets.value) m[t.id] = t.name;
+          return m;
+        });
+
+        const isAnyScanning = computed(() => targets.value.some(t => t.scanning));
+        const scopeLabel = computed(() => selectedTargetId.value === 0 ? '全部目标' : (targetNameMap.value[selectedTargetId.value] || '当前目标'));
+
+        const kpiTotalAssets = computed(() => {
+          if (selectedTargetId.value === 0) return targets.value.reduce((s, t) => s + (t.asset_count || 0), 0);
+          const t = targets.value.find(x => x.id === selectedTargetId.value);
+          return t ? (t.asset_count || 0) : 0;
+        });
+        const kpiOnlineAssets = computed(() => {
+          if (selectedTargetId.value === 0) return targets.value.reduce((s, t) => s + (t.online_count || 0), 0);
+          const t = targets.value.find(x => x.id === selectedTargetId.value);
+          return t ? (t.online_count || 0) : 0;
+        });
+        const kpiEdgeAssets = computed(() => {
+          if (selectedTargetId.value === 0) return targets.value.reduce((s, t) => s + (t.edge_count || 0), 0);
+          const t = targets.value.find(x => x.id === selectedTargetId.value);
+          return t ? (t.edge_count || 0) : 0;
+        });
+        const scopedEvents24h = computed(() => {
+          if (selectedTargetId.value === 0) return targets.value.reduce((s, t) => s + (t.events_24h || 0), 0);
+          const t = targets.value.find(x => x.id === selectedTargetId.value);
+          return t ? (t.events_24h || 0) : 0;
+        });
+
+        const scopedAssets = computed(() =>
+          selectedTargetId.value === 0 ? assets.value : assets.value.filter(a => a.target_id === selectedTargetId.value)
+        );
+        const scopedEvents = computed(() =>
+          selectedTargetId.value === 0 ? events.value : events.value.filter(e => e.target_id === selectedTargetId.value)
+        );
+
+        const edgeAssets = computed(() =>
+          scopedAssets.value.filter(a => a.asset_tier === 'edge').sort((a, b) => {
+            if (a.online !== b.online) return a.online ? -1 : 1;
+            return b.edge_score - a.edge_score;
+          })
+        );
+
+        const edgeCategories = computed(() => {
+          const list = edgeAssets.value;
+          const countOf = (name) => list.filter(a => a.edge_category === name).length;
+          return [
+            { key: 'all', label: '全部边缘', count: list.length },
+            { key: '测试与旧系统', label: '测试与旧系统', count: countOf('测试与旧系统') },
+            { key: '非标端口服务', label: '非标端口', count: countOf('非标端口服务') },
+            { key: '关键业务入口', label: '业务入口', count: countOf('关键业务入口') },
+            { key: '设备与物联网', label: '设备与 IoT', count: countOf('设备与物联网') },
+            { key: '云托管与存储', label: '云托管/存储', count: countOf('云托管与存储') },
+            { key: '二级单位与附属', label: '二级/附属', count: countOf('二级单位与附属') },
+          ];
+        });
+
+        const filteredEdgeAssets = computed(() => {
+          const q = edgeSearch.value.trim().toLowerCase();
+          return edgeAssets.value.filter(a => {
+            if (edgeOnlineOnly.value && !a.online) return false;
+            if (edgeHideIgnored.value && a.ignored) return false;
+            if (edgeCatFilter.value !== 'all' && a.edge_category !== edgeCatFilter.value) return false;
+            if (q && !`${a.host} ${a.title} ${a.edge_reason} ${a.notes}`.toLowerCase().includes(q)) return false;
+            return true;
+          });
+        });
+        const edgeTotalPages = computed(() => Math.max(1, Math.ceil(filteredEdgeAssets.value.length / pageSize)));
+        const pagedEdgeAssets = computed(() => filteredEdgeAssets.value.slice((edgePage.value - 1) * pageSize, edgePage.value * pageSize));
+
+        const eduTargets = computed(() => targets.value.filter(t => t.category === 'edu'));
+        const monitoredSchoolNames = computed(() => new Set(eduTargets.value.map(t => t.name)));
+
+        async function loadEduDirectory() {
+          const params = new URLSearchParams({
+            q: eduDirQuery.value.trim(),
+            edu_type: eduDirType.value,
+            province: eduDirProvince.value,
+            has_domain: eduDirHasDomainOnly.value ? '1' : '0',
+            page: String(eduDirPage.value),
+            size: '24',
+          });
+          const data = await fetch('/api/edu/directory?' + params.toString()).then(r => r.json());
+          eduDirItems.value = data.items || [];
+          eduDirTotal.value = data.total || 0;
+          if (data.library_all) eduDirLibraryAll.value = data.library_all;
+        }
+
+        function handleEduImportFile(e) {
+          const file = e.target.files?.[0];
+          if (!file) return;
+          const reader = new FileReader();
+          reader.onload = () => { eduImportText.value = String(reader.result || ''); };
+          reader.readAsText(file, 'utf-8');
+        }
+
+        async function submitEduImport() {
+          if (!eduImportText.value.trim()) return showToast('请先选择文件或粘贴学校名单');
+          eduImporting.value = true;
+          try {
+            const res = await fetch('/api/edu/import', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ text: eduImportText.value }),
+            });
+            const data = await res.json();
+            if (!res.ok) return showToast(data.error || '导入失败');
+            eduDirLibraryAll.value = data.total || eduDirLibraryAll.value;
+            showEduImportModal.value = false;
+            eduImportText.value = '';
+            showToast(`已导入 ${data.parsed} 条（新增 ${data.added} 所），当前学校库共 ${eduDirLibraryAll.value.toLocaleString()} 所`);
+            eduSubView.value = 'directory';
+            eduDirPage.value = 1;
+            await loadEduDirectory();
+          } finally {
+            eduImporting.value = false;
+          }
+        }
+        const eduTypeCards = computed(() => {
+          const list = eduTargets.value;
+          const cnt = (tp) => list.filter(t => (t.edu_type || '大学/高校') === tp).length;
+          return [
+            { key: 'all', label: '全部教育单位', count: list.length },
+            { key: '大学/高校', label: '大学 / 高校', count: cnt('大学/高校') },
+            { key: '中学', label: '中学', count: cnt('中学') },
+            { key: '小学', label: '小学', count: cnt('小学') },
+            { key: '幼儿园', label: '幼儿园', count: cnt('幼儿园') },
+            { key: '教育厅/教育局', label: '教育厅 / 局', count: cnt('教育厅/教育局') },
+            { key: '其他教育单位', label: '其他教育单位', count: cnt('其他教育单位') },
+          ];
+        });
+        const filteredEduTargets = computed(() =>
+          eduTypeFilter.value === 'all' ? eduTargets.value : eduTargets.value.filter(t => (t.edu_type || '大学/高校') === eduTypeFilter.value)
+        );
+
+        let eduSearchTimer = null;
+        function searchEduSchools() {
+          clearTimeout(eduSearchTimer);
+          const q = eduQuery.value.trim();
+          if (!q) { eduSuggestions.value = []; return; }
+          eduSearchTimer = setTimeout(async () => {
+            eduSuggestions.value = await fetch(`/api/edu/search?q=${encodeURIComponent(q)}`).then(r => r.json());
+          }, 150);
+        }
+
+        function pickEduSuggestion(s) {
+          eduQuery.value = s.name;
+          eduSuggestions.value = [];
+          resolveEduSchool();
+        }
+
+        async function resolveEduSchool() {
+          const name = eduQuery.value.trim();
+          if (!name) return showToast('请先输入学校名称');
+          eduSuggestions.value = [];
+          eduResolving.value = true;
+          try {
+            const res = await fetch('/api/edu/resolve', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ name }),
+            });
+            const data = await res.json();
+            eduResolved.value = data;
+            eduSelectedDomain.value = (data.candidates && data.candidates.length > 0) ? data.candidates[0] : '';
+          } finally {
+            eduResolving.value = false;
+          }
+        }
+
+        async function createEduTarget() {
+          const dom = eduSelectedDomain.value.trim();
+          if (!dom) return showToast('请确认或填写学校根域名');
+          const res = await fetch('/api/targets', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              name: eduResolved.value.name,
+              root_domain: dom,
+              category: 'edu',
+              edu_type: eduResolved.value.edu_type,
+              edu_vulns: eduResolved.value.edu_vulns || 0,
+              interval_hours: 24,
+            }),
+          });
+          const data = await res.json();
+          if (!res.ok) return showToast(data.error || '建档失败（可能已存在）');
+          eduResolved.value = null;
+          eduQuery.value = '';
+          eduSelectedDomain.value = '';
+          await fetch(`/api/targets/${data.id}/scan`, { method: 'POST' });
+          await refreshAll();
+          showToast(`已为「${data.name}」建档并启动全量巡检`);
+        }
+
+        const navItems = computed(() => [
+          { key: 'overview', label: '监控总览', badge: targets.value.length, svg: '<svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect width="7" height="7" x="3" y="3" rx="1"/><rect width="7" height="7" x="14" y="3" rx="1"/><rect width="7" height="7" x="14" y="14" rx="1"/><rect width="7" height="7" x="3" y="14" rx="1"/></svg>' },
+          { key: 'edu', label: 'EDU 教育资产', badge: eduTargets.value.length, svg: '<svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 10v6M2 10l10-5 10 5-10 5z"/><path d="M6 12v5c3 3 9 3 12 0v-5"/></svg>' },
+          { key: 'events', label: '变动时间线', badge: scopedEvents24h.value, svg: '<svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z"/></svg>' },
+          { key: 'assets', label: '多维资产台账', badge: kpiTotalAssets.value, svg: '<svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/></svg>' },
+          { key: 'edge', label: '边缘资产区分', badge: kpiEdgeAssets.value, svg: '<svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="3 11 22 2 13 21 11 13 3 11"/></svg>' },
+          { key: 'plugins', label: '插件与设置', svg: '<svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>' },
+        ]);
+
+        const currentHeaderTitle = computed(() => {
+          const item = navItems.value.find(n => n.key === activeTab.value);
+          return item ? item.label : 'Zorvyn';
+        });
+
+        function drillIntoTarget(id, tab) {
+          selectedTargetId.value = id;
+          activeTab.value = tab;
+          assetPage.value = 1;
+          edgePage.value = 1;
+          eventPage.value = 1;
+        }
+
+        const filteredEvents = computed(() => {
+          const q = eventSearch.value.trim().toLowerCase();
+          return scopedEvents.value.filter(ev => {
+            if (eventTypeFilter.value && ev.event_type !== eventTypeFilter.value) return false;
+            if (q && !ev.host.toLowerCase().includes(q) && !ev.summary.toLowerCase().includes(q)) return false;
+            return true;
+          });
+        });
+        const eventTotalPages = computed(() => Math.max(1, Math.ceil(filteredEvents.value.length / pageSize)));
+        const pagedEvents = computed(() => filteredEvents.value.slice((eventPage.value - 1) * pageSize, eventPage.value * pageSize));
+
+        const filteredAssets = computed(() => {
+          const q = assetSearch.value.trim().toLowerCase();
+          return scopedAssets.value.filter(a => {
+            if (assetStatusFilter.value === 'online' && !a.online) return false;
+            if (assetStatusFilter.value === 'offline' && a.online) return false;
+            if (assetStatusFilter.value === 'cdn' && !a.is_cdn) return false;
+            if (assetStatusFilter.value === '2xx' && (a.status_code < 200 || a.status_code >= 300)) return false;
+            if (assetStatusFilter.value === '3xx' && (a.status_code < 300 || a.status_code >= 400)) return false;
+            if (assetStatusFilter.value === '4xx' && (a.status_code < 400 || a.status_code >= 500)) return false;
+            if (assetStatusFilter.value === '5xx' && a.status_code < 500) return false;
+            if (q) {
+              const hay = `${a.host} ${a.title} ${a.ips} ${a.tech_stack}`.toLowerCase();
+              if (!hay.includes(q)) return false;
+            }
+            return true;
+          });
+        });
+
+        const foldedSummary = computed(() => {
+          const counts = {};
+          for (const a of filteredAssets.value) {
+            if (!a.online || !a.title) continue;
+            const key = `${a.status_code}||${a.title}`;
+            counts[key] = (counts[key] || 0) + 1;
+          }
+          return Object.entries(counts)
+            .filter(([, c]) => c >= 5)
+            .map(([key, count]) => {
+              const [status, title] = key.split('||');
+              return { key, status, title, count };
+            })
+            .sort((a, b) => b.count - a.count);
+        });
+
+        const displayedAssets = computed(() => {
+          if (!foldDuplicates.value) return filteredAssets.value;
+          const dupKeys = new Set(foldedSummary.value.map(f => f.key));
+          const seenDup = new Set();
+          return filteredAssets.value.filter(a => {
+            if (a.starred) return true;
+            const key = `${a.status_code}||${a.title}`;
+            if (!dupKeys.has(key)) return true;
+            if (seenDup.has(key)) return false;
+            seenDup.add(key);
+            return true;
+          });
+        });
+        const assetTotalPages = computed(() => Math.max(1, Math.ceil(displayedAssets.value.length / pageSize)));
+        const pagedAssets = computed(() => displayedAssets.value.slice((assetPage.value - 1) * pageSize, assetPage.value * pageSize));
+
+        const ipGroups = computed(() => {
+          const map = {};
+          for (const a of filteredAssets.value) {
+            if (!a.ips) continue;
+            for (const ip of dedupIPs(a.ips).split(', ')) {
+              if (!ip) continue;
+              if (!map[ip]) map[ip] = [];
+              map[ip].push(a.host);
+            }
+          }
+          return Object.entries(map).map(([ip, hosts]) => ({ ip, hosts })).sort((a, b) => b.hosts.length - a.hosts.length);
+        });
+
+        const techGroups = computed(() => {
+          const map = {};
+          for (const a of filteredAssets.value) {
+            if (!a.tech_stack) continue;
+            for (const tech of a.tech_stack.split(', ')) {
+              if (!map[tech]) map[tech] = [];
+              map[tech].push(a.host);
+            }
+          }
+          return Object.entries(map).map(([tech, hosts]) => ({ tech, hosts })).sort((a, b) => b.hosts.length - a.hosts.length);
+        });
+
+        async function toggleStar(asset) {
+          const res = await fetch(`/api/assets/${asset.id}/star`, { method: 'POST' });
+          if (res.ok) asset.starred = (await res.json()).starred;
+        }
+
+        async function toggleIgnore(asset) {
+          const res = await fetch(`/api/assets/${asset.id}/ignore`, { method: 'POST' });
+          if (res.ok) {
+            asset.ignored = (await res.json()).ignored;
+            showToast(asset.ignored ? '已标记为确认/忽略' : '已恢复显示');
+          }
+        }
+
+        async function saveNotes(asset) {
+          const res = await fetch(`/api/assets/${asset.id}/notes`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ notes: asset.notes || '' }),
+          });
+          if (res.ok) showToast('资产备注已保存');
+        }
+
+        async function cleanupDB() {
+          if (!confirm('确认清理 30 天前的历史变动事件并压缩 SQLite 数据库？')) return;
+          const res = await fetch('/api/maintenance/cleanup?days=30', { method: 'POST' });
+          const data = await res.json();
+          if (res.ok) {
+            showToast(`清理完成：已移除 ${data.deleted} 条旧事件并压缩数据库`);
+            await refreshAll();
+          }
+        }
+
+        async function captureShot(asset, silent = false) {
+          capturingShot.value = true;
+          try {
+            const res = await fetch(`/api/assets/${asset.id}/screenshot`, { method: 'POST' });
+            const data = await res.json();
+            if (!res.ok) {
+              if (!silent) showToast(data.error || '截图失败');
+              return;
+            }
+            asset.screenshot = data.screenshot;
+            shotBust.value = Date.now();
+            if (!silent) showToast('快照已更新');
+          } finally {
+            capturingShot.value = false;
+          }
+        }
+
+        function exportHTMLReport() {
+          const esc = (s) => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+          const dateStr = new Date().toLocaleString('zh-CN', { hour12: false });
+          const riskAssets = scopedAssets.value.filter(a => a.dangling_cname || a.cert_issues);
+          const topEdge = edgeAssets.value.slice(0, 30);
+          const recentEvs = scopedEvents.value.slice(0, 50);
+          const html = `<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"><title>Zorvyn 资产变动巡检报告 - ${esc(scopeLabel.value)}</title>
+<style>body{font-family:system-ui,-apple-system,sans-serif;background:#f8fafc;color:#0f172a;max-width:1100px;margin:32px auto;padding:0 20px;line-height:1.6}
+h1{font-size:24px;margin-bottom:4px}h2{font-size:16px;margin-top:28px;border-left:4px solid #10b981;padding-left:10px}
+.meta{color:#64748b;font-size:13px;margin-bottom:20px}.grid{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:24px}
+.card{background:#fff;border:1px solid #e2e8f0;border-radius:10px;padding:14px}.card .k{font-size:12px;color:#64748b}.card .v{font-size:26px;font-weight:700;margin-top:4px}
+table{width:100%;border-collapse:collapse;background:#fff;border:1px solid #e2e8f0;border-radius:8px;overflow:hidden;font-size:13px;margin-top:10px}
+th,td{padding:9px 12px;border-bottom:1px solid #f1f5f9;text-align:left}th{background:#f1f5f9;font-weight:600;color:#334155}
+.tag{display:inline-block;padding:2px 7px;border-radius:4px;font-size:11px;background:#fef3c7;color:#92400e}.risk{background:#fee2e2;color:#991b1b}</style></head><body>
+<h1>Zorvyn 监控助手 · 授权资产变动巡检报告</h1>
+<div class="meta">巡检视角：<b>${esc(scopeLabel.value)}</b> ｜ 生成时间：${esc(dateStr)}</div>
+<div class="grid">
+  <div class="card"><div class="k">总独立资产</div><div class="v">${kpiTotalAssets.value}</div></div>
+  <div class="card"><div class="k">在线 Web 服务</div><div class="v" style="color:#059669">${kpiOnlineAssets.value}</div></div>
+  <div class="card"><div class="k">高关注边缘资产</div><div class="v" style="color:#ea580c">${kpiEdgeAssets.value}</div></div>
+  <div class="card"><div class="k">近 24h 变动事件</div><div class="v" style="color:#d97706">${scopedEvents24h.value}</div></div>
+</div>
+<h2>一、证书异常与悬空 CNAME 风险清单 (${riskAssets.length})</h2>
+<table><thead><tr><th>Host</th><th>风险类型</th><th>状态</th><th>证书到期</th></tr></thead><tbody>
+${riskAssets.length ? riskAssets.map(a => `<tr><td>${esc(a.host)}</td><td><span class="tag risk">${esc(a.dangling_cname || ('TLS:' + a.cert_issues))}</span></td><td>${a.online ? a.status_code : '离线'}</td><td>${esc(a.cert_not_after ? a.cert_not_after.slice(0, 10) : '-')}</td></tr>`).join('') : '<tr><td colspan="4">无异常风险</td></tr>'}
+</tbody></table>
+<h2>二、高关注边缘资产 Top 30</h2>
+<table><thead><tr><th>评分</th><th>分类</th><th>Host</th><th>状态 / 标题</th><th>区分依据</th></tr></thead><tbody>
+${topEdge.map(a => `<tr><td><b>${a.edge_score}</b></td><td><span class="tag">${esc(a.edge_category)}</span></td><td>${esc(a.host)}</td><td>[${a.online ? a.status_code : '离线'}] ${esc(cleanTitle(a.title) || '-')}</td><td>${esc(a.edge_reason)}</td></tr>`).join('')}
+</tbody></table>
+<h2>三、最新资产变动时间线 (Top 50)</h2>
+<table><thead><tr><th>时间</th><th>类型</th><th>Host</th><th>变动详情</th></tr></thead><tbody>
+${recentEvs.map(ev => `<tr><td>${esc(formatShortTime(ev.created_at))}</td><td><span class="tag">${esc(ev.event_type)}</span></td><td>${esc(ev.host)}</td><td>${esc(formatEventSummary(ev))}</td></tr>`).join('')}
+</tbody></table></body></html>`;
+          const blob = new Blob([html], { type: 'text/html;charset=utf-8;' });
+          const url = URL.createObjectURL(blob);
+          const link = document.createElement('a');
+          link.href = url;
+          link.download = `zorvyn-report-${new Date().toISOString().slice(0, 10)}.html`;
+          link.click();
+          URL.revokeObjectURL(url);
+          showToast('HTML 巡检报告已导出');
+        }
+
+        function exportCSV() {
+          const header = ['Target', 'Host', 'Tier', 'EdgeCategory', 'EdgeScore', 'Online', 'StatusCode', 'Title', 'IPs', 'IsCDN', 'TechStack', 'CertNotAfter', 'Notes'];
+          const rows = filteredAssets.value.map(a => [
+            `"${targetNameMap.value[a.target_id] || ''}"`, a.host, a.asset_tier, a.edge_category, a.edge_score, a.online, a.status_code,
+            `"${cleanTitle(a.title).replace(/"/g, '""')}"`, `"${dedupIPs(a.ips)}"`, a.is_cdn, `"${a.tech_stack}"`, a.cert_not_after || '', `"${(a.notes || '').replace(/"/g, '""')}"`
+          ].join(','));
+          const blob = new Blob(['\uFEFF' + [header.join(','), ...rows].join('\n')], { type: 'text/csv;charset=utf-8;' });
+          const url = URL.createObjectURL(blob);
+          const link = document.createElement('a');
+          link.href = url;
+          link.download = `zorvyn-assets-${new Date().toISOString().slice(0, 10)}.csv`;
+          link.click();
+          URL.revokeObjectURL(url);
+          showToast('CSV 资产台账已导出');
+        }
+
+        async function refreshAll() {
+          const [t, e, a, sc, cfg] = await Promise.all([
+            fetch('/api/targets').then(r => r.json()),
+            fetch('/api/events').then(r => r.json()),
+            fetch('/api/assets').then(r => r.json()),
+            fetch('/api/scans').then(r => r.json()),
+            fetch('/api/settings').then(r => r.json()),
+          ]);
+          targets.value = t;
+          events.value = e;
+          assets.value = a;
+          scans.value = sc;
+          pluginCfg.value = cfg;
+          digestEnabled.value = cfg.daily_digest_hour >= 0;
+          digestHourInput.value = cfg.daily_digest_hour >= 0 ? cfg.daily_digest_hour : 9;
+          lastRefreshed.value = new Date().toLocaleTimeString('zh-CN', { hour12: false });
+          ensurePolling();
+        }
+
+        async function openAssetDetail(asset) {
+          selectedAsset.value = asset;
+          selectedAssetEvents.value = await fetch(`/api/assets/${encodeURIComponent(asset.host)}/events`).then(r => r.json());
+          if (asset.online && !asset.screenshot && !capturingShot.value) {
+            captureShot(asset, true);
+          }
+        }
+
+        async function saveSettings() {
+          pluginCfg.value.daily_digest_hour = digestEnabled.value ? digestHourInput.value : -1;
+          const res = await fetch('/api/settings', {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(pluginCfg.value),
+          });
+          if (res.ok) showToast('全部设置已保存');
+        }
+
+        async function sendDigestNow() {
+          const res = await fetch('/api/digest/send', { method: 'POST' });
+          const data = await res.json();
+          if (!res.ok) return showToast(data.error || '发送失败');
+          showToast('今日汇总日报已推送');
+        }
+
+        function openCreateModal() {
+          editingTargetId.value = 0;
+          form.value = { name: '', root_domain: '', exclude_list: '', interval_hours: 24, webhook_url: '', enabled: true };
+          showModal.value = true;
+        }
+
+        function openEditModal(t) {
+          editingTargetId.value = t.id;
+          form.value = {
+            name: t.name,
+            root_domain: t.root_domain,
+            exclude_list: t.exclude_list || '',
+            interval_hours: t.interval_hours || 24,
+            webhook_url: t.webhook_url || '',
+            enabled: t.enabled !== false,
+          };
+          showModal.value = true;
+        }
+
+        async function testWebhook(url) {
+          if (!url || !url.trim()) return showToast('请先填写 Webhook 地址');
+          const res = await fetch('/api/webhook/test', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ webhook_url: url }),
+          });
+          const data = await res.json();
+          if (!res.ok) return showToast(data.error || '推送失败');
+          showToast('测试消息已发送，请查收群通知');
+        }
+
+        async function saveTarget() {
+          if (editingTargetId.value > 0) {
+            const res = await fetch(`/api/targets/${editingTargetId.value}`, {
+              method: 'PUT',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(form.value),
+            });
+            if (!res.ok) return showToast((await res.json()).error || '更新失败');
+            showModal.value = false;
+            await refreshAll();
+            showToast('目标配置已更新');
+            return;
+          }
+          if (!form.value.root_domain.trim()) return showToast('请填写授权根域名');
+          const res = await fetch('/api/targets', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(form.value),
+          });
+          if (!res.ok) return showToast((await res.json()).error || '添加失败');
+          showModal.value = false;
+          form.value = { name: '', root_domain: '', exclude_list: '', interval_hours: 24, webhook_url: '', enabled: true };
+          await refreshAll();
+          showToast('授权目标已添加');
+        }
+
+        let pollTimer = null;
+        function ensurePolling() {
+          if (targets.value.some(t => t.scanning) && !pollTimer) {
+            pollTimer = setInterval(async () => {
+              const t = await fetch('/api/targets').then(r => r.json());
+              targets.value = t;
+              lastRefreshed.value = new Date().toLocaleTimeString('zh-CN', { hour12: false });
+              if (!t.some(x => x.scanning)) {
+                clearInterval(pollTimer);
+                pollTimer = null;
+                await refreshAll();
+              }
+            }, 2000);
+          }
+        }
+
+        async function triggerScan(id) {
+          await fetch(`/api/targets/${id}/scan`, { method: 'POST' });
+          await refreshAll();
+          showToast('已启动后台巡检');
+        }
+
+        async function scanAllTargets() {
+          if (!confirm(`确认对全部 ${targets.value.length} 个授权目标同时启动全量巡检？`)) return;
+          for (const t of targets.value) {
+            if (!t.scanning) await fetch(`/api/targets/${t.id}/scan`, { method: 'POST' });
+          }
+          await refreshAll();
+          showToast('已启动全量巡检');
+        }
+
+        async function deleteTarget(id) {
+          const name = targetNameMap.value[id] || '';
+          if (!confirm(`确认永久删除目标「${name}」及其所有历史资产和变动记录？`)) return;
+          await fetch(`/api/targets/${id}`, { method: 'DELETE' });
+          if (selectedTargetId.value === id) selectedTargetId.value = 0;
+          await refreshAll();
+          showToast('目标已删除');
+        }
+
+        function formatEventSummary(ev) {
+          if (ev.event_type === 'IP_CHANGE' && ev.old_value && ev.new_value) {
+            return `IP 变更：${dedupIPs(ev.old_value)} → ${dedupIPs(ev.new_value)}`;
+          }
+          return cleanTitle(ev.summary);
+        }
+
+        function formatShortTime(iso) {
+          const d = new Date(iso);
+          return `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+        }
+
+        function badgeClass(sev) {
+          if (sev === 'critical') return 'bg-rose-500/20 text-rose-300';
+          if (sev === 'warning') return 'bg-amber-500/20 text-amber-300';
+          return 'bg-sky-500/20 text-sky-300';
+        }
+
+        function statusClass(code) {
+          if (code >= 200 && code < 300) return 'bg-emerald-500/15 text-emerald-400';
+          if (code >= 300 && code < 400) return 'bg-sky-500/15 text-sky-400';
+          if (code >= 400 && code < 500) return 'bg-amber-500/15 text-amber-400';
+          return 'bg-rose-500/15 text-rose-400';
+        }
+
+        function openLightbox(src) {
+          lightboxActualSize.value = false;
+          lightboxShot.value = src;
+        }
+
+        onMounted(() => {
+          refreshAll();
+          window.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape') {
+              if (lightboxShot.value) { lightboxShot.value = ''; return; }
+              selectedAsset.value = null;
+              showModal.value = false;
+              showEduImportModal.value = false;
+            }
+          });
+        });
+
+        return {
+          activeTab, selectedTargetId, lastRefreshed, toastMsg, isAnyScanning, scopeLabel, navItems, currentHeaderTitle, targets, targetNameMap,
+          kpiTotalAssets, kpiOnlineAssets, kpiEdgeAssets, scopedAssets, scopedEvents, scopedEvents24h, scans, pluginCfg, digestEnabled, digestHourInput, freePlugins,
+          showModal, editingTargetId, form, selectedAsset, selectedAssetEvents, lightboxShot, lightboxActualSize, shotBust, openLightbox, openCreateModal, openEditModal, saveTarget, testWebhook,
+          eventSearch, eventTypeFilter, eventPage, eventTotalPages, filteredEvents, pagedEvents,
+          assetView, assetSearch, assetStatusFilter, assetPage, assetTotalPages, foldDuplicates, capturingShot, filteredAssets, displayedAssets, pagedAssets, foldedSummary, ipGroups, techGroups,
+          edgeAssets, edgeCatFilter, edgeSearch, edgePage, edgeView, edgeOnlineOnly, edgeHideIgnored, edgeTotalPages, edgeCategories, filteredEdgeAssets, pagedEdgeAssets,
+          eduTargets, eduQuery, eduSuggestions, eduResolving, eduResolved, eduSelectedDomain, eduTypeFilter, eduTypeCards, filteredEduTargets, searchEduSchools, pickEduSuggestion, resolveEduSchool, createEduTarget,
+          eduSubView, eduDirType, eduDirProvince, eduDirQuery, eduDirHasDomainOnly, eduDirPage, eduDirItems, eduDirTotal, eduDirLibraryAll, monitoredSchoolNames, loadEduDirectory,
+          showEduImportModal, eduImportText, eduImporting, handleEduImportFile, submitEduImport,
+          dedupIPs, cleanTitle, copyText, drillIntoTarget, scanAllTargets, toggleStar, toggleIgnore, saveNotes, cleanupDB, captureShot, exportCSV, exportHTMLReport, refreshAll, openAssetDetail, saveSettings, sendDigestNow, triggerScan, deleteTarget,
+          formatEventSummary, formatShortTime, badgeClass, statusClass
+        };
+      }
+    }).mount('#app');
+  </script>
+</body>
+</html>
