@@ -576,6 +576,7 @@ func (c *Collector) fillHTTPAsset(ctx context.Context, a *model.Asset, resp *htt
 	a.Title = extractTitle(bodyStr)
 	a.DOMHash = computeDOMHash(bodyStr)
 	a.TechStack = detectTechStack(resp.Header, bodyStr)
+	applyWappalyzerVersions(a, resp.Header, bodyStr)
 	a.HasPassword = hasPasswordField(strings.ToLower(bodyStr))
 
 	lowBody := strings.ToLower(bodyStr)
@@ -852,6 +853,7 @@ func (c *Collector) probeOneWithHint(ctx context.Context, targetID int64, host s
 				a.Title = extractTitle(b2)
 				a.DOMHash = computeDOMHash(b2)
 				a.TechStack = detectTechStack(r2.Header, b2)
+				applyWappalyzerVersions(&a, r2.Header, b2)
 				a.ContentLength = l2
 				a.HasPassword = hasPasswordField(strings.ToLower(b2))
 				a.Server = r2.Header.Get("Server")
@@ -880,6 +882,7 @@ func fillCoreHTTPAsset(a *model.Asset, resp *http.Response, bodyStr string, cont
 	a.Title = extractTitle(bodyStr)
 	a.DOMHash = computeDOMHash(bodyStr)
 	a.TechStack = detectTechStack(resp.Header, bodyStr)
+	applyWappalyzerVersions(a, resp.Header, bodyStr)
 	a.HasPassword = hasPasswordField(strings.ToLower(bodyStr))
 	lowBody := strings.ToLower(bodyStr)
 	if looksLikeStackLeak(lowBody) {
@@ -1477,6 +1480,7 @@ func (c *Collector) probeSingleHostPort(ctx context.Context, targetID int64, p m
 					a.Title = extractTitle(b2)
 					a.DOMHash = computeDOMHash(b2)
 					a.TechStack = detectTechStack(r2.Header, b2)
+					applyWappalyzerVersions(&a, r2.Header, b2)
 					a.ContentLength = l2
 					a.HasPassword = hasPasswordField(strings.ToLower(b2))
 					a.Server = r2.Header.Get("Server")

@@ -1742,6 +1742,10 @@ ${recentEvs.length ? recentEvs.map(ev => `<tr><td class="mono">${esc(formatShort
     }
 
     function tagLabel(t) {
+      if (t.startsWith('ver:')) {
+        const rest = t.slice(4), eq = rest.lastIndexOf('=');
+        if (eq > 0 && eq < rest.length - 1) return rest.slice(0, eq) + ' ' + rest.slice(eq + 1);
+      }
       return tagLabelMap[t] || extraTagLabels[t] || t;
     }
 

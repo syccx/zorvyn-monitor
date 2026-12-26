@@ -43,6 +43,32 @@ func TestWappalyzerCookieMatch(t *testing.T) {
 	}
 }
 
+func TestWappalyzerVersionSeparation(t *testing.T) {
+	h := http.Header{}
+	body := `<html><head><script src="/static/jquery-3.6.0.min.js"></script></head><body></body></html>`
+	names, vtags := MatchWappalyzerWithVersions(h, body)
+	foundJQuery := false
+	for _, n := range names {
+		if n == "jQuery" {
+			foundJQuery = true
+		}
+		if strings.Contains(n, ":3.") {
+			t.Fatalf("TechStack name must not include version suffix, got %q", n)
+		}
+	}
+	if !foundJQuery {
+		t.Fatalf("expected clean jQuery label in names, got %v", names)
+	}
+	a := &model.Asset{RiskTags: "ver:jQuery=3.5.1,legacy_stack"}
+	applyWappalyzerVersions(a, h, body)
+	if !strings.Contains(a.RiskTags, "ver:jQuery=3.6.0") || strings.Contains(a.RiskTags, "ver:jQuery=3.5.1") {
+		t.Fatalf("expected stale version tag replaced with 3.6.0, got %q (tags=%v)", a.RiskTags, vtags)
+	}
+	if !model.HasTag(a.RiskTags, "legacy_stack") {
+		t.Fatalf("existing non-version tags must be preserved, got %q", a.RiskTags)
+	}
+}
+
 func TestFaviconPositiveMatch(t *testing.T) {
 	hash := "-505448917" // Discuz! in EHole faviconhash DB
 	cms := MatchEHoleFavicon(hash)

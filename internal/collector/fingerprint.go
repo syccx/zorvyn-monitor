@@ -157,12 +157,18 @@ var (
 	wpClient     *wappalyzergo.Wappalyze
 )
 
-// MatchWappalyzer uses ProjectDiscovery's official wappalyzergo parser (shared client,
-// initialized once) to match Wappalyzer rules against HTTP headers and HTML body.
-// Results are sorted deterministically and capped to keep TechStack concise.
+// MatchWappalyzer returns clean product names (without version suffix) for TechStack grouping.
 func MatchWappalyzer(h http.Header, body string) []string {
+	names, _ := MatchWappalyzerWithVersions(h, body)
+	return names
+}
+
+// MatchWappalyzerWithVersions uses ProjectDiscovery's official wappalyzergo parser (shared
+// client, initialized once). wappalyzergo formats versioned matches as "App:1.2.3"; we split
+// those so TechStack only carries clean product names while "ver:App=1.2.3" tags carry versions.
+func MatchWappalyzerWithVersions(h http.Header, body string) ([]string, []string) {
 	if len(h) == 0 && strings.TrimSpace(body) == "" {
-		return nil
+		return nil, nil
 	}
 	wpClientOnce.Do(func() {
 		c, err := wappalyzergo.New()
@@ -173,16 +179,66 @@ func MatchWappalyzer(h http.Header, body string) []string {
 		wpClient = c
 	})
 	if wpClient == nil {
-		return nil
+		return nil, nil
 	}
 	found := wpClient.Fingerprint(h, []byte(body))
-	out := make([]string, 0, len(found))
+	all := make([]string, 0, len(found))
 	for name := range found {
-		out = append(out, name)
+		all = append(all, name)
 	}
-	sort.Strings(out)
-	if len(out) > 20 {
-		out = out[:20]
+	sort.Strings(all)
+
+	const maxLabels = 20
+	out := make([]string, 0, min(len(all), maxLabels))
+	var vtags []string
+	seenBase := map[string]bool{}
+	for _, raw := range all {
+		base, ver := splitAppVersionLabel(raw)
+		key := strings.ToLower(base)
+		if base == "" || seenBase[key] {
+			continue
+		}
+		seenBase[key] = true
+		if ver != "" {
+			vtags = append(vtags, "ver:"+base+"="+ver)
+		}
+		if len(out) < maxLabels {
+			out = append(out, base)
+		}
 	}
-	return out
+	return out, vtags
+}
+
+// splitAppVersionLabel separates wappalyzergo's "Name:1.2.3" suffix from natural colons in app names.
+func splitAppVersionLabel(label string) (string, string) {
+	idx := strings.LastIndexByte(label, ':')
+	if idx <= 0 || idx >= len(label)-1 {
+		return label, ""
+	}
+	suffix := label[idx+1:]
+	if suffix[0] < '0' || suffix[0] > '9' {
+		return label, ""
+	}
+	return label[:idx], suffix
+}
+
+// applyWappalyzerVersions stores "ver:Product=Version" tags on the asset, replacing any
+// stale version tag for the same product so upgrades do not accumulate conflicting tags.
+func applyWappalyzerVersions(a *model.Asset, h http.Header, body string) {
+	if a == nil {
+		return
+	}
+	_, vtags := MatchWappalyzerWithVersions(h, body)
+	for _, vt := range vtags {
+		prefix := vt[:strings.LastIndexByte(vt, '=')+1]
+		var kept []string
+		for _, t := range strings.Split(a.RiskTags, ",") {
+			t = strings.TrimSpace(t)
+			if t == "" || strings.HasPrefix(t, prefix) {
+				continue
+			}
+			kept = append(kept, t)
+		}
+		a.RiskTags = model.AddTag(strings.Join(kept, ","), vt)
+	}
 }
