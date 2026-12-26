@@ -2,201 +2,444 @@ package collector
 
 import (
 	"strings"
-
 	"zorvyn-monitor/internal/model"
 )
 
-// ClassifyEdgeAsset performs high-precision token-level classification (Core vs Edge)
-// and dynamic exposure scoring (0-100) with anti-false-positive rules.
-func ClassifyEdgeAsset(a *model.Asset) {
-	hostFull := strings.ToLower(strings.TrimSpace(a.Host))
-	hostOnly := hostFull
-	hasCustomPort := false
-	if idx := strings.Index(hostFull, ":"); idx > 0 {
-		hostOnly = hostFull[:idx]
-		hasCustomPort = true
-	}
-
-	// Extract subdomain tokens (split by '.', '-', '_') excluding the root 2-3 labels
-	tokens := extractSubTokens(hostOnly)
-	title := strings.ToLower(a.Title)
-	tech := strings.ToLower(a.TechStack)
-	cname := strings.ToLower(a.CNAME)
-	textMeta := title + " " + tech
-
-	score := 0
-	var reasons []string
-	category := ""
-
-	setCat := func(c string) {
-		if category == "" {
-			category = c
-		}
-	}
-
-	// 1. IoT / Network Devices (Exact/strong signatures)
-	deviceTextKws := []string{"hikvision", "dahua", "海康", "大华", "深信服", "锐捷", "h3c", "fortinet", "摄像头", "nvr", "nas", "printer", "打印机", "路由器", "交换机", "机房监控"}
-	deviceTokens := []string{"nvr", "nas", "cam", "camera", "printer", "router", "switch", "fw", "waf", "bastion"}
-	if matchAny(textMeta, deviceTextKws) || matchToken(tokens, deviceTokens) {
-		score += 55
-		setCat("设备与物联网")
-		reasons = append(reasons, "网络设备/IoT特征")
-	}
-
-	// 2. Test / Dev / Staging / Legacy Systems (Token-level: prevents "press" matching "pre")
-	testTokens := []string{"test", "dev", "staging", "stage", "beta", "uat", "old", "bak", "backup", "demo", "temp", "pre", "sandbox", "www2", "test1", "test2", "dev1", "dev2", "old1"}
-	testTitleKws := []string{"测试", "旧版", "演示环境", "开发环境", "staging", "demo"}
-	if matchToken(tokens, testTokens) || matchAny(title, testTitleKws) {
-		score += 50
-		setCat("测试与旧系统")
-		reasons = append(reasons, "测试/开发/旧版系统")
-	}
-
-	// 3. Non-standard Web Ports
-	if hasCustomPort {
-		score += 45
-		setCat("非标端口服务")
-		reasons = append(reasons, "非 80/443 端口暴露")
-	}
-
-	// 4. Third-party Cloud Hosting / Object Storage (CNAME suffix precision)
-	cloudSuffixes := []string{".aliyuncs.com", ".myqcloud.com", ".amazonaws.com", ".github.io", ".gitee.io", ".azurewebsites.net", ".herokuapp.com", ".pantheonsite.io"}
-	if matchSuffix(cname, cloudSuffixes) || a.DanglingCNAME != "" {
-		score += 45
-		setCat("云托管与存储")
-		reasons = append(reasons, "第三方云托管/对象存储")
-	}
-
-	// 5. Key Business / Admin / Auth / DevOps Entrypoints (Token-level: prevents "board" matching "oa", "three" matching "hr")
-	bizTokens := []string{"vpn", "webvpn", "sslvpn", "oa", "oa2", "mail", "webmail", "sso", "cas", "auth", "ids", "jw", "jwxt", "jwc", "jwgl", "ecard", "cwc", "rsc", "hr", "jenkins", "gitlab", "gitea", "nacos", "zabbix", "kibana", "druid", "swagger", "admin", "manage", "manager", "console", "api", "gateway", "ehall", "portal"}
-	bizTextKws := []string{"vpn", "oa系统", "协同办公", "邮箱", "邮件系统", "教务", "一卡通", "统一身份", "管理后台", "管理系统", "堡垒机", "jenkins", "gitlab", "nacos", "kibana", "swagger", "zentao", "禅道"}
-	if matchToken(tokens, bizTokens) || matchAny(textMeta, bizTextKws) {
-		score += 40
-		setCat("关键业务入口")
-		reasons = append(reasons, "业务/认证/管理入口")
-	}
-
-	// 6. Sub-colleges / Affiliated Units (Token-level: prevents "proxy" matching "xy")
-	orgTokens := []string{"xy", "xueyuan", "college", "dept", "school", "lab", "labs", "center", "ky", "kyc", "hq", "hqc", "alumni", "fuzhong", "jxjy", "mba", "yjs", "yjsy", "zs", "zsb", "jy", "job", "lib", "library", "xg", "xgb", "bwc", "xcb", "zzb"}
-	orgTitleKws := []string{"学院", "研究所", "实验室", "研究中心", "附属", "校友", "招标", "采购", "招聘", "后勤", "继续教育", "图书馆", "研究生"}
-	if matchToken(tokens, orgTokens) || matchTokenSuffix(tokens, []string{"xy"}) || matchAny(title, orgTitleKws) {
-		score += 25
-		setCat("二级单位与附属")
-		reasons = append(reasons, "二级学院/附属单位")
-	}
-
-	// Risk signals
-	if a.CertIssues != "" {
-		score += 20
-		setCat("关键业务入口")
-		reasons = append(reasons, "TLS异常("+a.CertIssues+")")
-	}
-	if a.DanglingCNAME != "" {
-		score += 35
-		setCat("云托管与存储")
-		reasons = append(reasons, "悬空CNAME风险")
-	}
-
-	// Dynamic Exposure Adjustment: Online live services > Block pages > Offline
-	isBlockPage := a.StatusCode == 483 || a.StatusCode == 403 || a.StatusCode == 404 ||
-		matchAny(title, []string{"访问提示", "访问出错", "404", "403", "forbidden", "not found"})
-
-	if score >= 20 {
-		if a.Online && !isBlockPage && (a.StatusCode >= 200 && a.StatusCode < 400) {
-			score += 15 // Live accessible business surface bonus
-		} else if a.Online && isBlockPage {
-			score -= 15 // Unified block/error page penalty
-			reasons = append(reasons, "拦截/错误页降权")
-		} else if !a.Online {
-			score -= 30 // Offline asset heavy penalty
-			if score < 20 {
-				score = 20
-			}
-			reasons = append(reasons, "离线降权")
-		}
-	}
-
-	if score > 100 {
-		score = 100
-	}
-	if score < 0 {
-		score = 0
-	}
-
-	if score >= 20 && category != "" {
-		a.AssetTier = "edge"
-		a.EdgeCategory = category
-		a.EdgeScore = score
-		a.EdgeReason = strings.Join(reasons, " + ")
-	} else {
-		a.AssetTier = "core"
-		a.EdgeCategory = "核心/常规站点"
-		a.EdgeScore = score
-		a.EdgeReason = "常规主站或普通公开页面"
-	}
+// EdgeCategories lists all supported primary edge categories in priority order (index 0 = highest priority).
+var EdgeCategories = []string{
+	"设备与物联网",
+	"数据库与中间件",
+	"运维与DevOps",
+	"测试与旧系统",
+	VPNCategory,
+	"关键业务入口",
+	"非标端口服务",
+	"云托管与存储",
+	"业务应用系统",
+	"二级单位与附属",
+	"内网映射暴露",
 }
 
-func extractSubTokens(host string) []string {
-	parts := strings.Split(host, ".")
-	// Strip root domain labels (e.g., edu.cn + domain = 3, or com + domain = 2)
-	cut := len(parts) - 2
-	if len(parts) >= 3 && (parts[len(parts)-1] == "cn" && (parts[len(parts)-2] == "edu" || parts[len(parts)-2] == "gov" || parts[len(parts)-2] == "com" || parts[len(parts)-2] == "org")) {
-		cut = len(parts) - 3
-	}
-	if cut <= 0 {
-		return nil
-	}
-	var tokens []string
-	for _, p := range parts[:cut] {
-		tokens = append(tokens, p)
-		for _, sub := range strings.FieldsFunc(p, func(r rune) bool { return r == '-' || r == '_' }) {
-			if sub != "" && sub != p {
-				tokens = append(tokens, sub)
-			}
-		}
-	}
-	return tokens
+// VPNCategory is the category for campus SSL VPN / WebVPN gateway portals themselves (not external sites mapped through WebVPN).
+const VPNCategory = "VPN与远程接入"
+
+const CoreCategory = "常规业务与主页"
+
+// AllSelectableCategories returns category names suitable for manual override pickers (plus core handled by tier).
+func AllSelectableCategories() []string {
+	out := make([]string, len(EdgeCategories))
+	copy(out, EdgeCategories)
+	return out
 }
 
-func matchToken(tokens []string, targets []string) bool {
-	for _, tk := range tokens {
-		for _, t := range targets {
-			if tk == t {
-				return true
-			}
+// IsValidManualCategory validates manual override values coming from API calls.
+func IsValidManualCategory(cat string) bool {
+	for _, c := range EdgeCategories {
+		if c == cat {
+			return true
+		}
+	}
+	return cat == CoreCategory
+}
+
+// IsWebVPNExternalHost detects hostnames generated by WebVPN/SSL-VPN systems that encode an external
+// internet domain into a subdomain label (e.g. app-cadmoremedia-com-s-111.tsgvpn2.target-a.edu.cn or
+// www-refworks-com-111.tsgvpn2.target-a.edu.cn).
+func IsWebVPNExternalHost(host, rootDomain string) bool {
+	h := strings.ToLower(strings.TrimSpace(host))
+	if idx := strings.IndexByte(h, ':'); idx > 0 {
+		h = h[:idx]
+	}
+	root := strings.ToLower(strings.TrimSpace(rootDomain))
+	if root != "" && !strings.HasSuffix(h, "."+root) && h != root {
+		return false
+	}
+	labels := strings.Split(h, ".")
+	if len(labels) < 4 {
+		return false
+	}
+
+	// Find the VPN gateway zone label among labels[1 .. len-3] (never the leftmost label itself,
+	// so vpn-test.example.edu.cn or app-portal-edu-cn.webvpn.example.edu.cn behave predictably).
+	vpnIdx := -1
+	for i := 1; i <= len(labels)-3; i++ {
+		l := labels[i]
+		isVPN := strings.Contains(l, "webvpn") ||
+			((strings.HasPrefix(l, "tsgvpn") || strings.HasPrefix(l, "sslvpn") || strings.HasPrefix(l, "svpn")) && len(l) <= 10) ||
+			l == "vpn" || (strings.HasPrefix(l, "vpn") && isDigits(l[3:]))
+		if isVPN {
+			vpnIdx = i
+			break
+		}
+	}
+	if vpnIdx < 0 {
+		return false
+	}
+
+	// Any label strictly to the left of the VPN gateway label carrying an encoded external domain
+	// (id-elsevier-com-s-54, www.ieee-ums-dataport-org-s-111, play-cadmore-media-s-111) means the host
+	// is a proxied third-party site, not an asset of the monitored root domain.
+	for j := 0; j < vpnIdx; j++ {
+		lbl := labels[j]
+		if isEncodedExternalLabel(lbl) {
+			return true
+		}
+		// Sangfor SSL VPN encoding: nvnvhttp-www-xxx-com-cn--p
+		if (strings.HasPrefix(lbl, "nvnvhttp") || strings.HasPrefix(lbl, "nvnvhttps")) &&
+			(strings.Contains(lbl, "-cn") || strings.Contains(lbl, "-com") || strings.Contains(lbl, "--")) {
+			return true
 		}
 	}
 	return false
 }
 
-func matchTokenSuffix(tokens []string, suffixes []string) bool {
+func isEncodedExternalLabel(lbl string) bool {
+	if lbl == "www" || !strings.Contains(lbl, "-") {
+		return false
+	}
+	parts := strings.Split(lbl, "-")
+	if len(parts) < 2 {
+		return false
+	}
+	tldIdx := -1
+	for i := 1; i < len(parts); i++ {
+		if isTLDToken(parts[i]) {
+			tldIdx = i
+			break
+		}
+	}
+	if tldIdx < 0 {
+		// WebVPN "compact" encoding omits the TLD and keeps the port: play-cadmore-media-s-111,
+		// stream-cadmore-media-s-443, cadmore-media-8080. Require "-s-<port>" (or a trailing 2-5 digit
+		// port after >=3 hyphen-separated alphabetic words) so internal names like vpn-test or sso-1 never match.
+		if len(parts) >= 5 {
+			last := parts[len(parts)-1]
+			prev := parts[len(parts)-2]
+			if (prev == "s" || prev == "http" || prev == "https") && isDigits(last) && len(last) <= 5 {
+				return true
+			}
+			if len(last) >= 2 && len(last) <= 5 && isDigits(last) {
+				alphaWords := 0
+				for _, p := range parts[:len(parts)-1] {
+					if isAlphaWord(p) {
+						alphaWords++
+					}
+				}
+				return alphaWords >= 3
+			}
+		}
+		return false
+	}
+	for _, p := range parts[tldIdx+1:] {
+		if p == "" || len(p) > 5 {
+			return false
+		}
+		if !isDigits(p) && p != "s" && p != "http" && p != "https" && !isTLDToken(p) {
+			return false
+		}
+	}
+	return true
+}
+
+func isAlphaWord(s string) bool {
+	if len(s) < 2 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < 'a' || s[i] > 'z' {
+			return false
+		}
+	}
+	return true
+}
+
+func isTLDToken(s string) bool {
+	switch s {
+	case "com", "net", "org", "edu", "gov", "cn", "io", "cc", "me", "info", "biz", "co", "orgcn", "comcn", "educn", "ac",
+		"us", "uk", "au", "jp", "de", "fr", "ru", "in", "ca", "kr", "sg", "hk", "tw", "tv", "name", "mobi",
+		"mx", "it", "nl", "se", "ch", "es", "pl", "br", "za", "nz", "ie", "at", "be", "dk", "fi", "no", "pt", "cz", "gr", "hu", "tr", "th", "vn", "id", "my", "ph":
+		return true
+	}
+	return false
+}
+
+func isDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func normalizeTokens(tokens []string) []string {
+	out := make([]string, 0, len(tokens)*2)
 	for _, tk := range tokens {
-		if len(tk) <= 2 || tk == "proxy" {
+		tk = strings.ToLower(tk)
+		if tk == "" {
 			continue
 		}
-		for _, suf := range suffixes {
-			if strings.HasSuffix(tk, suf) {
+		out = append(out, tk)
+
+		trimmed := strings.TrimRight(tk, "0123456789")
+		if trimmed != "" && trimmed != tk {
+			out = append(out, trimmed)
+		}
+	}
+	return out
+}
+
+func hasWordToken(text string, kws []string) bool {
+
+	for _, kw := range kws {
+		kw = strings.ToLower(kw)
+		start := 0
+		for {
+			idx := strings.Index(text[start:], kw)
+			if idx < 0 {
+				break
+			}
+			abs := start + idx
+			beforeOK := abs == 0 || !isASCIIAlphaNum(text[abs-1])
+			after := abs + len(kw)
+			afterOK := after >= len(text) || !isASCIIAlphaNum(text[after])
+			if beforeOK && afterOK {
 				return true
 			}
+			start = abs + 1
 		}
 	}
 	return false
 }
 
-func matchSuffix(s string, suffixes []string) bool {
-	for _, suf := range suffixes {
-		if strings.HasSuffix(s, suf) {
-			return true
-		}
-	}
-	return false
+func isASCIIAlphaNum(b byte) bool {
+	return b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9'
 }
 
-func matchAny(s string, kws []string) bool {
-	for _, kw := range kws {
-		if strings.Contains(s, kw) {
-			return true
+// ClassifyEdgeAsset evaluates a single asset (offline backfill / single-item convenience wrapper).
+func ClassifyEdgeAsset(a *model.Asset) {
+	list := []model.Asset{*a}
+	ClassifyEdgeAssets(list)
+	*a = list[0]
+}
+
+// ClassifyEdgeAssets runs context-aware batch classification over a set of assets (same target or full DB).
+// Context computed across the batch:
+//   - Generic/shared favicons (>=4 distinct normalized titles sharing one hash) excluded from product fingerprinting
+//   - High-fanout CNAME gateways and shared IPs
+//   - Cluster outlier detection ("站群找异类"): members of a uniform cluster with divergent technology/business stack
+func ClassifyEdgeAssets(assets []model.Asset) {
+	if len(assets) == 0 {
+		return
+	}
+
+	cnameCount := map[string]int{}
+
+	groupKey := func(a *model.Asset) int64 { return a.TargetID }
+	byTarget := map[int64][]int{}
+	for i := range assets {
+		byTarget[groupKey(&assets[i])] = append(byTarget[groupKey(&assets[i])], i)
+		cn := strings.ToLower(strings.TrimSuffix(assets[i].CNAME, "."))
+		if cn != "" && !assets[i].IsCDN {
+			cnameCount[cn]++
 		}
 	}
-	return false
+
+	genericFav := map[string]bool{}
+	clusterTech := map[int64]map[string]int{}
+	sharedIPFanout := map[int64]map[string]int{}
+
+	for _, idxs := range byTarget {
+		favTitles := map[string]map[string]bool{}
+		favCount := map[string]int{}
+		cTech := map[string]int{}
+
+		for _, i := range idxs {
+			a := &assets[i]
+			if a.WildcardZone != "" || a.ServiceState == model.ServiceStateWildcard {
+
+				a.ServiceState = model.ServiceStateWildcard
+				a.EffectiveOnline = false
+				a.IsExternalVPN = false
+				continue
+			}
+			st := evaluateServiceStateBase(a, 0, false)
+			a.ServiceState = st
+			a.IsExternalVPN = isWebVPNForAsset(a)
+			if a.IsExternalVPN {
+				a.ServiceState = model.ServiceStateWebVPN
+			}
+			if a.FaviconHash != "" && st == model.ServiceStateLive {
+				if favTitles[a.FaviconHash] == nil {
+					favTitles[a.FaviconHash] = map[string]bool{}
+				}
+				nt := normalizeGroupTitle(a.Title)
+				if nt != "" {
+					favTitles[a.FaviconHash][nt] = true
+				}
+				favCount[a.FaviconHash]++
+			}
+		}
+		for fav, titles := range favTitles {
+			if len(titles) >= 4 || (len(titles) >= 2 && favCount[fav] >= 5) {
+				genericFav[fav] = true
+			}
+		}
+
+		for _, i := range idxs {
+			a := &assets[i]
+			if a.FaviconHash != "" && genericFav[a.FaviconHash] {
+				favCMS := MatchEHoleFavicon(a.FaviconHash)
+				if favCMS != "" {
+					a.TechStack = removeTechLabel(a.TechStack, favCMS)
+				}
+			}
+		}
+
+		ipFan := map[string]map[string]bool{}
+		for _, i := range idxs {
+			a := &assets[i]
+			for _, ip := range strings.Split(a.IPs, ",") {
+				ip = strings.TrimSpace(ip)
+				if ip == "" {
+					continue
+				}
+				if ipFan[ip] == nil {
+					ipFan[ip] = map[string]bool{}
+				}
+				ipFan[ip][strings.ToLower(strings.Split(a.Host, ":")[0])] = true
+			}
+			if a.ServiceState != model.ServiceStateLive {
+				continue
+			}
+			for _, tk := range splitTechTokens(a.TechStack) {
+				l := strings.ToLower(strings.TrimSpace(tk))
+				if !isFrontendOrNoiseTech(l) {
+					cTech[l]++
+				}
+			}
+		}
+		ipCount := map[string]int{}
+		for ip, hs := range ipFan {
+			ipCount[ip] = len(hs)
+		}
+		tid := groupKey(&assets[idxs[0]])
+		clusterTech[tid] = cTech
+		sharedIPFanout[tid] = ipCount
+	}
+
+	for i := range assets {
+		if assets[i].WildcardZone != "" || assets[i].ServiceState == model.ServiceStateWildcard {
+			assets[i].ServiceState = model.ServiceStateWildcard
+			assets[i].EffectiveOnline = false
+			assets[i].IsExternalVPN = false
+			assets[i].AssetTier = ""
+			assets[i].EdgeCategory = ""
+			assets[i].EdgeScore = 0
+			assets[i].EdgeReason = ""
+			continue
+		}
+		tid := groupKey(&assets[i])
+		classifyOneContext(&assets[i], cnameCount, genericFav, clusterTech[tid], sharedIPFanout[tid])
+	}
 }
+
+func isWebVPNForAsset(a *model.Asset) bool {
+	if IsWebVPNExternalHost(a.Host, "") {
+		return true
+	}
+	return a.IsExternalVPN
+}
+
+func normalizeGroupTitle(t string) string {
+	t = strings.TrimSpace(t)
+	if len([]rune(t)) > 30 {
+		t = string([]rune(t)[:30])
+	}
+	return t
+}
+
+func splitTechTokens(tech string) []string {
+	var out []string
+	for _, s := range strings.Split(tech, ",") {
+		s = strings.TrimSpace(s)
+		if s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+var genericInfraTech = map[string]bool{
+	"nginx": true, "apache": true, "iis": true, "microsoft iis": true, "openresty": true,
+	"cloudflare": true, "vue": true, "react": true, "angular io (angularjs)": true, "next.js": true,
+	"jquery": true, "bootstrap": true, "asp.net": true, "php": true, "shiro": true,
+	"wordpress": true, "squid": true, "express": true, "sails": true,
+	"有waf": true, "ssl": true, "jquery ui": true, "后台": true, "后台管理": true, "管理后台登录": true,
+	"401 登陆认证": true, "ngnix": true, "通用后台": true,
+}
+
+func isSpecificClusterTech(t string) bool {
+	l := strings.ToLower(strings.TrimSpace(t))
+	if l == "" || genericInfraTech[l] {
+		return false
+	}
+
+	if l == "java" || l == "tomcat" || l == "spring-boot" {
+		return false
+	}
+	return true
+}
+
+var (
+	deviceKwsTitle = []string{"海康", "大华", "视频监控", "摄像头", "安防平台", "综合安防", "视频监控平台", "NVR", "录像机", "打印机", "复印机", "路由器", "交换机", "防火墙", "上网行为", "锐捷", "天融信", "启明星辰", "绿盟", "网御", "山石网科", "堡垒机专用", "IPMI", "智能PDU", "机房动力环境", "动环监控"}
+	deviceTokens   = []string{"nvr", "nas", "camera", "cam", "printer", "router", "switch", "ipmi", "pdu", "cctv", "ivms", "dvr", "hik", "dahua"}
+	deviceCMS      = []string{"hikvision", "dahua", "axis", "camera", "webcam", "nvr", "dvr", "ip camera", "router", "tp-link", "h3c", "cisco", "ruijie", "锐捷", "深信服", "fortinet", "pfsense", "sonicwall", "watchguard", "barracuda", "sophos", "cyberoam", "qnap", "synology", "nas", "printer", "ricoh", "kyocera", "hp ", "dell ilo", "ipmi", "supermicro", "imoul", "unview", "uniview", "zebra", "brother", "epson", "canon", "xerox", "firewall", "防火墙", "网关", "router", "switch", "路由", "交换", "palo alto", "juniper", "huawei", "zte", "zyxel", "ubnt", "ubiquiti", "mikrotik", "d-link", "dlink", "netgear", "tenda", "tp-link", "linksys", "asus", "gpon", "onu", "海康", "大华", "视频监控", "监控设备", "流媒体管理服务器", "安防", "网络视频", "电力", "scada", "modbus", "honeywell", "siemens"}
+
+	middlewareKwsTitle = []string{"nacos", "tomcat", "weblogic", "jboss", "websphere", "redis", "mysql", "zookeeper", "kafka", "rabbitmq", "rocketmq", "elasticsearch", "activemq", "druid", "canal", "xxl-job", "apollo配置", "apollo配置中心", "dubbo", "sentinel", "grafana", "prometheus", "kibana", "elk", "phpmyadmin", "数据库管理", "minio", "harbor"}
+	middlewareTokens   = []string{"nacos", "tomcat", "weblogic", "jboss", "redis", "mysql", "zk", "zookeeper", "kafka", "rabbitmq", "es", "elasticsearch", "kibana", "grafana", "prometheus", "minio", "harbor", "nexus", "xxljob", "xxl-job", "apollo", "dubbo", "sentinel"}
+	middlewareCMS      = []string{"nacos", "tomcat默认页面", "apache tomcat", "weblogic", "jboss", "webmin", "phpmyadmin", "rabbitmq", "h2 database console", "dgraph", "influxdb", "minio", "sonatype nexus", "nexus repository", "spring eureka", "spring env", "apache hadoop", "apache airflow", "jupyter", "metabase", "grafana", "kibana", "zabbix", "nagios", "prometheus", "prtg", "manageengine", "solarwinds", "zabbix", "xxl-job", "xxl job"}
+
+	devopsKwsTitle = []string{"堡垒机", "运维审计", "jumpserver", "jump server", "齐治堡垒", "nsfocus", "osms", "运维管理", "自动化运维", "发布平台", "持续集成", "jenkins", "gitlab", "gitblit", "gitea", "gogs", "禅道", "zentao", "jira", "confluence", "sonar", "代码托管", "代码仓库", "镜像仓库", "容器管理", "k8s", "kubernetes", "rancher", "portainer", "harbor", "nexus", "swagger", "knife4j", "接口文档", "api文档", "druid监控", "日志审计系统", "日志管理平台", "态势感知", "漏洞扫描", "渗透测试平台", "网管系统", "监控平台", "zabbix", "nagios", "运维平台", "配置中心", "调度中心"}
+	devopsTokens   = []string{"jenkins", "gitlab", "gitea", "gogs", "gitblit", "git", "svn", "jira", "confluence", "zabbix", "nagios", "kibana", "grafana", "prometheus", "sonar", "sonarqube", "nexus", "harbor", "docker", "rancher", "portainer", "k8s", "kubernetes", "bastion", "fort", "jumpserver", "osms", "devops", "ci", "cd", "ansible", "saltstack", "swagger", "druid", "xxljob", "job", "scheduler", "logs", "log", "audit", "nacos", "config", "apollo", "skywalking", "zipkin"}
+	devopsCMS      = []string{"堡垒机", "jumpserver", "teleport", "运维安全", "运维审计", "齐治", "安恒云堡垒", "中远麒麟", "天玥运维", "h3c secpath 运维", "jenkins", "gitlab", "gitblit", "gitea", "gogs", "gitblit", "jira", "confluence", "atlassian", "sonar", "禅道", "zentao", "redmine", "metasploit", "奇安信自动化渗透", "资产灯塔", "nexus repository", "portainer", "rancher", "kubernetes", "openshift", "docker", "webmin", "amh 云主机", "宝塔", "bt.cn", "wdcp", "phpstudy", "xampp", "ispconfig", "plesk", "whm", "cpanel", "fastpanel", "keyhelp", "grafana", "kibana", "zabbix", "nagios", "prometheus", "prtg", "netdata", "opennms", "manageengine", "solarwinds", "splunk", "日志易", "druid", "swagger", "yapi", "showdoc", "xxl-job", "supermap", "mapgis", "geoserver", "arcgis", "hadoop", "hbase", "hue ", "dolphinscheduler", "airflow", "nacos", "canal admin", "dubbo"}
+
+	testKwsTitle = []string{"测试环境", "测试系统", "测试平台", "测试版", "内测", "体验环境", "演示环境", "演示系统", "demo", "staging", "预发布", "联调环境", "旧版", "老版", "历史版本", "停用", "已废弃", "即将下线", "停止服务", "旧系统"}
+	testTokens   = []string{"test", "dev", "uat", "sitc", "sit", "qa", "pre", "stage", "staging", "beta", "demo", "old", "bak", "backup", "temp", "sandbox", "trial", "exp", "灰度"}
+
+	devopsStrongCMS = []string{"堡垒机", "jumpserver", "teleport", "运维安全", "运维审计", "齐治", "安恒云堡垒", "中远麒麟", "天玥运维", "h3c secpath 运维", "jenkins", "gitlab", "gitblit", "gitea", "gogs", "jira", "confluence", "atlassian", "sonar", "禅道", "zentao", "redmine", "metasploit", "奇安信自动化渗透", "资产灯塔", "nexus repository", "portainer", "rancher", "kubernetes", "openshift", "docker", "webmin", "amh 云主机", "宝塔", "bt.cn", "wdcp", "ispconfig", "fastpanel", "grafana", "kibana", "zabbix", "nagios", "prometheus", "prtg", "netdata", "manageengine", "solarwinds", "splunk", "日志易", "druid", "swagger", "yapi", "showdoc", "xxl-job", "canal admin"}
+	vpnTokens       = []string{"vpn", "sslvpn", "webvpn", "svpn", "anyconnect", "easydarwin"}
+	vpnTitleKws     = []string{"vpn登录", "vpn系统", "vpn接入", "vpn网关", "ssl vpn", "sslvpn", "webvpn", "零信任", "深信服vpn", "easyconnect", "atrust", "移动办公vpn", "远程接入", "atrust"}
+
+	adminKwsTitle = []string{
+		"统一身份认证", "统一认证", "统一登录", "身份认证", "单点登录", "sso", "cas", "passport", "认证平台", "认证系统",
+		"系统登录", "用户登录", "账号登录", "登录平台", "登录系统", "欢迎登录", "密码登录", "账号密码", "扫码登录",
+		"管理后台", "后台管理", "后台登录", "系统后台", "管理平台", "管理系统", "管理控制台", "控制台", "运维控制台",
+		"教务系统", "教务管理", "教学管理", "选课系统", "成绩管理", "学籍管理", "研究生管理", "一卡通", "校园卡",
+		"财务", "缴费", "报销", "工资", "人事", "人力资源", "oa办公", "协同办公", "办公系统", "公文", "审批",
+		"学工", "辅导员", "宿舍管理", "宿管", "离校", "迎新", "就业管理", "招生", "录取", "校务", "办事大厅",
+		"统一门户", "信息门户", "网上办事", "服务大厅", "邮件系统", "邮箱登录", "webmail", "coremail", "亿邮",
+	}
+	adminTokens = []string{
+		"sso", "cas", "auth", "ids", "passport", "idp", "oauth", "oauth2", "login", "signin", "signin2",
+		"admin", "administrator", "manage", "manager", "console", "portal", "ehall", "e-hall",
+		"oa", "mail", "webmail", "email", "jw", "jwxt", "jwc", "jwgl", "jxtc", "ecard", "ykt", "card",
+		"cwc", "cwgl", "caiwu", "rsc", "hr", "hrms", "ehr", "xsgl", "xg", "xgb", "xs", "stu", "student",
+		"zs", "zsb", "zhaosheng", "lqt", "yjs", "yjsy", "yjsgl", "ky", "kyc", "kygl", "kyxt",
+		"oa2", "mis", "erp", "crm", "mes", "srm", "hr", "um", "uc", "ucenter", "iam", "4a",
+	}
+
+	appKwsTitle = []string{
+		"平台", "系统", "中心", "智慧", "数字", "信息", "服务", "管理", "查询", "预约", "填报", "申报", "工作台",
+		"dicom", "pacs", "影像", "医疗", "医院", "临床", "病案", "体检", "健康", "实验", "实训", "仿真", "虚拟仿真",
+		"图书馆", "书目", "座位", "场馆", "体育馆", "报修", "后勤", "资产", "采购", "招标", "竞价", "合同",
+		"档案", "校友", "捐赠", "基金会", "纪检", "党建", "团学", "工会", "学工", "资助", "心理", "就业",
+		"大屏", "可视化", "驾驶舱", "一张图", "监测", "监管", "预警", "指挥", "调度", "物联网", "数据中台",
+	}
+
+	orgTokens   = []string{"xy", "xueyuan", "college", "dept", "school", "labs", "lab", "center", "alumni", "fuzhong", "jxjy", "mba", "zsb", "jy", "job", "lib", "library", "bwc", "xcb", "zzb", "hqc"}
+	orgTitleKws = []string{"学院", "系部", "研究所", "研究院", "实验室", "研究中心", "中心概况", "附属医院", "校友", "继续教育", "图书馆概况"}
+)

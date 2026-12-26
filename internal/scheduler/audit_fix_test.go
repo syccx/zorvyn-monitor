@@ -1,0 +1,143 @@
+package scheduler
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"zorvyn-monitor/internal/collector"
+	"zorvyn-monitor/internal/model"
+	"zorvyn-monitor/internal/plugin"
+	"zorvyn-monitor/internal/store"
+)
+
+func TestTriggerScanDuplicateAndShutdownWaits(t *testing.T) {
+	st, err := store.New(filepath.Join(t.TempDir(), "sched.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	// Non-existent target id: runTargetReserved exits almost immediately, which is fine for
+	// testing the reservation gate under concurrent TriggerScan calls.
+	target := &model.Target{Name: "t", RootDomain: "example.edu.cn", Enabled: true}
+	if err := st.CreateTarget(target); err != nil {
+		t.Fatal(err)
+	}
+
+	sched := New(st, collector.New(2))
+	ctx, cancel := context.WithCancel(context.Background())
+	sched.Start(ctx)
+
+	// Hold the target slot manually to simulate an in-flight scan deterministically.
+	sched.mu.Lock()
+	sched.running[target.ID] = true
+	sched.mu.Unlock()
+
+	if err := sched.TriggerScan(target.ID); err != ErrScanAlreadyRunning {
+		t.Fatalf("TriggerScan while running = %v, want ErrScanAlreadyRunning", err)
+	}
+	if err := sched.RunTarget(ctx, target.ID); err != ErrScanAlreadyRunning {
+		t.Fatalf("RunTarget while running = %v, want ErrScanAlreadyRunning", err)
+	}
+	sched.mu.Lock()
+	delete(sched.running, target.ID)
+	sched.mu.Unlock()
+
+	// Concurrent burst on the same target: exactly one caller wins reservation while blocked.
+	// Use a slow DNS resolver domain? Simpler: race 32 callers and count winners vs ErrScanAlreadyRunning;
+	// at least 1 must succeed (or if scan finishes ultra fast, each success must not overlap via IsRunning check).
+	var okCount atomic.Int32
+	var dupCount atomic.Int32
+	var unexpected []error
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	for i := 0; i < 32; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			err := sched.TriggerScan(target.ID)
+			switch err {
+			case nil:
+				okCount.Add(1)
+			case ErrScanAlreadyRunning:
+				dupCount.Add(1)
+			default:
+				mu.Lock()
+				unexpected = append(unexpected, err)
+				mu.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
+	sched.Shutdown(5 * time.Second)
+	if len(unexpected) > 0 {
+		t.Fatalf("unexpected TriggerScan errors: %v", unexpected)
+	}
+	if okCount.Load() == 0 || okCount.Load()+dupCount.Load() != 32 {
+		t.Fatalf("expected some successes and rest ErrScanAlreadyRunning, got ok=%d dup=%d", okCount.Load(), dupCount.Load())
+	}
+	cancel()
+	sched.Shutdown(5 * time.Second)
+	if sched.RunningCount() != 0 {
+		t.Fatalf("expected RunningCount()==0 after Shutdown, got %d", sched.RunningCount())
+	}
+}
+
+func TestDailyDigestDatePersistedAcrossRestart(t *testing.T) {
+	st, err := store.New(filepath.Join(t.TempDir(), "digest_persist.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	var pushes atomic.Int32
+	hookSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		pushes.Add(1)
+		_, _ = w.Write([]byte(`{"errcode":0}`))
+	}))
+	defer hookSrv.Close()
+
+	hour := time.Now().Hour()
+	cfg := plugin.Config{DigestWebhookURL: hookSrv.URL, DailyDigestHour: hour}
+	if err := st.SavePluginConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	// Simulate an earlier successful send today having persisted the date in settings.
+	today := time.Now().Format("2006-01-02")
+	if err := st.SetSetting("last_daily_digest_date", today); err != nil {
+		t.Fatal(err)
+	}
+
+	// Fresh Scheduler instance (simulating process restart) seeds lastDigestDate from DB.
+	sched1 := New(st, collector.New(2))
+	sched1.checkDailyDigest(ctx)
+	sched1.Shutdown(3 * time.Second)
+	time.Sleep(100 * time.Millisecond)
+	if got := pushes.Load(); got != 0 {
+		t.Fatalf("fresh scheduler re-sent digest after restart on same day: %d pushes", got)
+	}
+
+	// Clear the date (or use different hour context is not mockable) -> checkDailyDigest triggers one push and persists date.
+	if err := st.SetSetting("last_daily_digest_date", "2000-01-01"); err != nil {
+		t.Fatal(err)
+	}
+	sched2 := New(st, collector.New(2))
+	sched2.checkDailyDigest(ctx)
+	sched2.Shutdown(5 * time.Second)
+	if got := pushes.Load(); got != 1 {
+		t.Fatalf("expected exactly 1 digest push when date marker is stale, got %d", got)
+	}
+	if got := st.GetSetting("last_daily_digest_date"); got != today {
+		t.Fatalf("last_daily_digest_date not persisted to settings: got %q, want %q", got, today)
+	}
+}

@@ -1,0 +1,202 @@
+package store
+
+import (
+	"database/sql"
+	"strings"
+	"time"
+	"zorvyn-monitor/internal/model"
+)
+
+func (s *Store) CleanupOldEvents(days int) (int64, error) {
+	if days <= 0 {
+		days = 30
+	}
+	cutoff := time.Now().AddDate(0, 0, -days)
+	res, err := s.wdb.Exec(`DELETE FROM asset_events WHERE created_at < ?`, dbTime(cutoff))
+	if err != nil {
+		return 0, err
+	}
+	deleted, _ := res.RowsAffected()
+	_, _ = s.wdb.Exec(`VACUUM`)
+	return deleted, nil
+}
+
+func (s *Store) InsertEvent(e *model.AssetEvent) error {
+	res, err := s.wdb.Exec(
+		`INSERT INTO asset_events (target_id, host, event_type, severity, old_value, new_value, summary, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		e.TargetID, e.Host, string(e.EventType), e.Severity, e.OldValue, e.NewValue, e.Summary, dbTimeOrNow(e.CreatedAt),
+	)
+	if err != nil {
+		return err
+	}
+	e.ID, _ = res.LastInsertId()
+	return nil
+}
+
+const notIgnoredEventCond = `COALESCE((SELECT a.ignored FROM assets a WHERE a.target_id = asset_events.target_id AND a.host = asset_events.host LIMIT 1), 0) = 0`
+
+func (s *Store) ListEvents(targetID int64, limit int) ([]model.AssetEvent, error) {
+	evs, _, err := s.ListEventsFiltered(EventFilter{TargetID: targetID, Limit: limit})
+	return evs, err
+}
+
+// EventFilter specifies optional server-side filtering and keyset pagination for asset_events.
+type EventFilter struct {
+	TargetID  int64
+	Limit     int   // page size (default 300, max 2000)
+	BeforeID  int64 // keyset cursor: only return events with id < BeforeID (0 = from newest)
+	EventType string
+	Severity  string
+	Query     string // matches host or summary substring
+}
+
+// ListEventsFiltered returns one page of events plus total count matching the filters (ignoring cursor).
+func (s *Store) ListEventsFiltered(f EventFilter) ([]model.AssetEvent, int, error) {
+	if f.Limit <= 0 {
+		f.Limit = 300
+	}
+	if f.Limit > 2000 {
+		f.Limit = 2000
+	}
+	conds, args := buildEventWhere(f)
+	where := strings.Join(conds, " AND ")
+
+	var total int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM asset_events WHERE `+where, args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+
+	pageConds := append([]string{}, conds...)
+	pageArgs := append([]any{}, args...)
+	if f.BeforeID > 0 {
+		pageConds = append(pageConds, "id < ?")
+		pageArgs = append(pageArgs, f.BeforeID)
+	}
+	wherePage := strings.Join(pageConds, " AND ")
+	pageArgs = append(pageArgs, f.Limit)
+	rows, err := s.db.Query(`SELECT id, target_id, host, event_type, severity, old_value, new_value, summary, created_at FROM asset_events WHERE `+wherePage+` ORDER BY id DESC LIMIT ?`, pageArgs...)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	list, err := scanEvents(rows)
+	return list, total, err
+}
+
+// ListEventsPage returns one offset-based page of filtered events plus total matching rows.
+func (s *Store) ListEventsPage(f EventFilter, offset, pageSize int) ([]model.AssetEvent, int, error) {
+	if pageSize <= 0 || pageSize > 200 {
+		pageSize = 24
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	conds, args := buildEventWhere(f)
+	where := strings.Join(conds, " AND ")
+	var total int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM asset_events WHERE `+where, args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	qargs := append(append([]any{}, args...), pageSize, offset)
+	rows, err := s.db.Query(`SELECT id, target_id, host, event_type, severity, old_value, new_value, summary, created_at FROM asset_events WHERE `+where+` ORDER BY id DESC LIMIT ? OFFSET ?`, qargs...)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	list, err := scanEvents(rows)
+	return list, total, err
+}
+
+func buildEventWhere(f EventFilter) ([]string, []any) {
+	conds := []string{notIgnoredEventCond}
+	var args []any
+	if f.TargetID > 0 {
+		conds = append(conds, "target_id = ?")
+		args = append(args, f.TargetID)
+	}
+	if t := strings.TrimSpace(f.EventType); t != "" {
+		conds = append(conds, "event_type = ?")
+		args = append(args, t)
+	}
+	if sev := strings.ToLower(strings.TrimSpace(f.Severity)); sev != "" {
+		conds = append(conds, "COALESCE(severity, 'info') = ?")
+		args = append(args, sev)
+	}
+	if q := strings.TrimSpace(f.Query); q != "" {
+		like := "%" + escapeLike(q) + "%"
+		conds = append(conds, `(host LIKE ? ESCAPE '\' OR summary LIKE ? ESCAPE '\')`)
+		args = append(args, like, like)
+	}
+	return conds, args
+}
+
+func escapeLike(s string) string {
+	r := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+	return r.Replace(s)
+}
+
+// ListEventsSince returns events created at or after the given time (newest first).
+// Used by the AI digest so a busy day is aggregated in full instead of being cut off by a row limit.
+func (s *Store) ListEventsSince(targetID int64, since time.Time, limit int) ([]model.AssetEvent, error) {
+	if limit <= 0 {
+		limit = 2000
+	}
+	query := `SELECT id, target_id, host, event_type, severity, old_value, new_value, summary, created_at FROM asset_events WHERE created_at >= ? AND ` + notIgnoredEventCond
+	args := []any{dbTime(since)}
+	if targetID > 0 {
+		query += ` AND target_id = ?`
+		args = append(args, targetID)
+	}
+	query += ` ORDER BY created_at DESC LIMIT ?`
+	args = append(args, limit)
+	rows, err := s.db.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanEvents(rows)
+}
+
+// HasEventSince reports whether a matching event exists within the given window.
+// Used to keep repeated environment-level notices (e.g. wildcard DNS zones)
+// from flooding the change timeline.
+func (s *Store) HasEventSince(targetID int64, host string, et model.EventType, within time.Duration) (bool, error) {
+	cutoff := time.Now().Add(-within)
+	var n int
+	err := s.db.QueryRow(`SELECT COUNT(1) FROM asset_events WHERE target_id = ? AND host = ? AND event_type = ? AND created_at >= ?`,
+		targetID, host, string(et), dbTime(cutoff)).Scan(&n)
+	if err != nil {
+		return false, err
+	}
+	return n > 0, nil
+}
+
+// ListEventsByHost returns the most recent events of one host.
+func (s *Store) ListEventsByHost(targetID int64, host string) ([]model.AssetEvent, error) {
+	var rows *sql.Rows
+	var err error
+	if targetID > 0 {
+		rows, err = s.db.Query(`SELECT id, target_id, host, event_type, severity, old_value, new_value, summary, created_at FROM asset_events WHERE target_id = ? AND host = ? ORDER BY created_at DESC LIMIT 100`, targetID, host)
+	} else {
+		rows, err = s.db.Query(`SELECT id, target_id, host, event_type, severity, old_value, new_value, summary, created_at FROM asset_events WHERE host = ? ORDER BY created_at DESC LIMIT 100`, host)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanEvents(rows)
+}
+
+func scanEvents(rows *sql.Rows) ([]model.AssetEvent, error) {
+	var list []model.AssetEvent
+	for rows.Next() {
+		var e model.AssetEvent
+		var et string
+		if err := rows.Scan(&e.ID, &e.TargetID, &e.Host, &et, &e.Severity, &e.OldValue, &e.NewValue, &e.Summary, &e.CreatedAt); err != nil {
+			return nil, err
+		}
+		e.EventType = model.EventType(et)
+		list = append(list, e)
+	}
+	return list, nil
+}

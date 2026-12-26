@@ -1,0 +1,364 @@
+package store
+
+import (
+	"path/filepath"
+	"sync"
+	"testing"
+	"time"
+
+	"zorvyn-monitor/internal/model"
+	"zorvyn-monitor/internal/plugin"
+)
+
+func TestValidateRootDomain(t *testing.T) {
+	valid := map[string]string{
+		"Example.EDU.CN":    "example.edu.cn",
+		" sub.example.org ": "sub.example.org",
+		"foo-bar.cn.":       "foo-bar.cn",
+		"a1-b2.com.cn":      "a1-b2.com.cn",
+	}
+	for in, want := range valid {
+		got, err := ValidateRootDomain(in)
+		if err != nil || got != want {
+			t.Errorf("ValidateRootDomain(%q) = (%q, %v), want (%q, nil)", in, got, err, want)
+		}
+	}
+	invalid := []string{
+		"", "localhost", "127.0.0.1", "192.168.1.1", "::1",
+		"https://example.edu.cn", "http://example.edu.cn/path", "example.edu.cn:8080",
+		"example.edu.cn/path", "user@example.edu.cn", "-bad.com", "bad-.com", "a..com",
+		"例子.cn", "a b.com", "*.example.com",
+	}
+	for _, in := range invalid {
+		if got, err := ValidateRootDomain(in); err == nil {
+			t.Errorf("ValidateRootDomain(%q) unexpectedly accepted %q", in, got)
+		}
+	}
+}
+
+func TestRedactAndMergePluginConfigSecrets(t *testing.T) {
+	saved := plugin.Config{
+		FofaKey:             "fofa-secret",
+		HunterKey:           "",
+		QuakeKey:            "quake-secret",
+		AIAPIKey:            "ai-secret",
+		DigestWebhookSecret: "hook-secret",
+		WebhookMinSeverity:  "critical",
+	}
+	m := RedactPluginConfig(saved)
+	for _, key := range []string{"fofa_key", "hunter_key", "quake_key", "ai_api_key", "digest_webhook_secret"} {
+		if m[key] != "" {
+			t.Fatalf("expected %s masked to empty string, got %v", key, m[key])
+		}
+	}
+	if m["fofa_key_configured"] != true || m["hunter_key_configured"] != false || m["ai_api_key_configured"] != true {
+		t.Fatalf("unexpected *_configured flags: %+v", m)
+	}
+
+	// Incoming form sends empty strings / placeholder for untouched secrets, new value for rotated one.
+	incoming := plugin.Config{
+		FofaKey:             MaskedSecretPlaceholder,
+		QuakeKey:            "",
+		AIAPIKey:            "  ",
+		DigestWebhookSecret: "new-hook-secret",
+		FofaURL:             "https://fofa.example",
+	}
+	MergePluginConfigSecrets(&saved, &incoming)
+	if incoming.FofaKey != "fofa-secret" || incoming.QuakeKey != "quake-secret" || incoming.AIAPIKey != "ai-secret" {
+		t.Fatalf("kept secrets were not preserved: %+v", incoming)
+	}
+	if incoming.DigestWebhookSecret != "new-hook-secret" {
+		t.Fatalf("explicitly rotated secret should take effect, got %q", incoming.DigestWebhookSecret)
+	}
+}
+
+func TestLastSeenAtSemanticsAndCleanup(t *testing.T) {
+	st, err := New(filepath.Join(t.TempDir(), "lastseen.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	target := &model.Target{Name: "t", RootDomain: "example.edu.cn", Enabled: true}
+	if err := st.CreateTarget(target); err != nil {
+		t.Fatal(err)
+	}
+
+	seen1 := time.Now().AddDate(0, 0, -10)
+	resolvedNow := time.Now()
+	initial := []model.Asset{
+		{TargetID: target.ID, Host: "dead.example.edu.cn", Online: false, LastSeenAt: seen1, LastResolvedAt: &resolvedNow, StatusCode: 0},
+		{TargetID: target.ID, Host: "live.example.edu.cn", Online: true, LastSeenAt: time.Now(), StatusCode: 200, Scheme: "https"},
+		{TargetID: target.ID, Host: "starred-dead.example.edu.cn", Online: false, LastSeenAt: seen1, Starred: true},
+		{TargetID: target.ID, Host: "wildcard-old.example.edu.cn", Online: true, StatusCode: 200, Scheme: "https", LastSeenAt: time.Now(), IsExternalVPN: true},
+	}
+	// First insert via SaveScanBatch: offline row with explicit old LastSeenAt is inserted.
+	if err := st.SaveScanBatch(target.ID, initial, nil, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	// Starred flag isn't in batch upsert; set via direct DB flag + ignored to verify protection.
+	if _, err := st.wdb.Exec(`UPDATE assets SET starred = 1 WHERE host = 'starred-dead.example.edu.cn'`); err != nil {
+		t.Fatal(err)
+	}
+
+	// Round 2: failed probe carries a fresh LastResolvedAt but still offline.
+	// last_seen_at must NOT advance when online=0.
+	r2 := []model.Asset{
+		{TargetID: target.ID, Host: "dead.example.edu.cn", Online: false, LastSeenAt: time.Now(), LastResolvedAt: &resolvedNow},
+	}
+	if err := st.SaveScanBatch(target.ID, r2, nil, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := st.GetAssetsByTarget(target.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byHost := map[string]model.Asset{}
+	for _, r := range rows {
+		byHost[r.Host] = r
+	}
+	dead := byHost["dead.example.edu.cn"]
+	if time.Since(dead.LastSeenAt) < 9*24*time.Hour {
+		t.Fatalf("last_seen_at advanced on failed probe: got %v", dead.LastSeenAt)
+	}
+
+	// Wildcard zone in batch: existing rows tagged service_state='wildcard', effective_online=0, is_external_vpn=0;
+	// brand-new wildcard hosts are NOT inserted; wildcard rows never cleaned even if offline & old.
+	if err := st.SaveScanBatch(target.ID, []model.Asset{
+		{TargetID: target.ID, Host: "wildcard-old.example.edu.cn", WildcardZone: "example.edu.cn", Online: true, StatusCode: 200, IsExternalVPN: true, LastSeenAt: time.Now()},
+		{TargetID: target.ID, Host: "brand-new-wild.example.edu.cn", WildcardZone: "example.edu.cn", Online: true, StatusCode: 200},
+	}, nil, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.wdb.Exec(`UPDATE assets SET last_seen_at = ?, online = 0 WHERE host = 'wildcard-old.example.edu.cn'`, seen1); err != nil {
+		t.Fatal(err)
+	}
+
+	removed, err := st.CleanupOfflineAssets(target.ID, 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// dead.example.edu.cn last_seen 10d ago < 7d cutoff -> removed; starred stays; wildcard stays; online stays.
+	if removed != 1 {
+		t.Fatalf("expected exactly 1 removed offline asset, got %d", removed)
+	}
+	remaining, _ := st.GetAssetsByTarget(target.ID)
+	remHosts := map[string]model.Asset{}
+	for _, r := range remaining {
+		remHosts[r.Host] = r
+	}
+	if _, ok := remHosts["dead.example.edu.cn"]; ok {
+		t.Fatal("dead asset older than cutoff should have been cleaned")
+	}
+	if _, ok := remHosts["starred-dead.example.edu.cn"]; !ok {
+		t.Fatal("starred offline asset must never be cleaned")
+	}
+	if _, ok := remHosts["brand-new-wild.example.edu.cn"]; ok {
+		t.Fatal("brand-new wildcard host must not be inserted")
+	}
+	wc, ok := remHosts["wildcard-old.example.edu.cn"]
+	if !ok {
+		t.Fatal("wildcard asset must never be cleaned even when offline")
+	}
+	if wc.ServiceState != model.ServiceStateWildcard || wc.EffectiveOnline || wc.IsExternalVPN {
+		t.Fatalf("wildcard row flags not normalized: %+v", wc)
+	}
+}
+
+func TestOfflineClassificationKeepsStatusCode200Offline(t *testing.T) {
+	prevSingle, prevBatch := edgeClassifier, edgeBatchClassifier
+	defer func() {
+		edgeClassifier, edgeBatchClassifier = prevSingle, prevBatch
+	}()
+
+	SetEdgeClassifier(func(a *model.Asset) {
+		if !a.Online {
+			a.ServiceState = model.ServiceStateOffline
+		} else {
+			a.ServiceState = model.ServiceStateLive
+		}
+		a.EffectiveOnline = a.Online && a.ServiceState == model.ServiceStateLive
+	})
+	SetEdgeBatchClassifier(func(list []model.Asset) {
+		for i := range list {
+			if !list[i].Online {
+				list[i].ServiceState = model.ServiceStateOffline
+				list[i].EffectiveOnline = false
+			} else {
+				list[i].ServiceState = model.ServiceStateLive
+				list[i].EffectiveOnline = true
+			}
+		}
+	})
+
+	st, err := New(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	target := &model.Target{Name: "t", RootDomain: "example.edu.cn", Enabled: true}
+	if err := st.CreateTarget(target); err != nil {
+		t.Fatal(err)
+	}
+
+	// Offline asset retaining last-known StatusCode=200 must stay offline and EffectiveOnline=false.
+	batch := []model.Asset{{TargetID: target.ID, Host: "old200.example.edu.cn", Online: false, StatusCode: 200, Scheme: "https"}}
+	if err := st.SaveScanBatch(target.ID, batch, nil, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := st.GetAssetsByTarget(target.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0].ServiceState != model.ServiceStateOffline || rows[0].EffectiveOnline {
+		t.Fatalf("offline asset with stale status_code=200 misclassified: %+v", rows[0])
+	}
+}
+
+func TestEventFilteringPaginationAndEscaping(t *testing.T) {
+	st, err := New(filepath.Join(t.TempDir(), "ev.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	t1 := &model.Target{Name: "t1", RootDomain: "t1.edu.cn", Enabled: true}
+	t2 := &model.Target{Name: "t2", RootDomain: "t2.edu.cn", Enabled: true}
+	if err := st.CreateTarget(t1); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CreateTarget(t2); err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Now()
+	var evs []model.AssetEvent
+	for i := 0; i < 30; i++ {
+		sev := "info"
+		et := model.EventNewAsset
+		if i%3 == 0 {
+			sev = "critical"
+			et = model.EventAssetOffline
+		}
+		evs = append(evs, model.AssetEvent{
+			TargetID: t1.ID, Host: "h" + string(rune('a'+i%26)) + ".t1.edu.cn",
+			EventType: et, Severity: sev, Summary: "summary-100%-item", CreatedAt: now,
+		})
+	}
+	// Special % and _ literal host event.
+	evs = append(evs, model.AssetEvent{TargetID: t1.ID, Host: "a%b_x.t1.edu.cn", EventType: model.EventNewAsset, Severity: "warning", Summary: "literal wildcard chars", CreatedAt: now})
+	evs = append(evs, model.AssetEvent{TargetID: t2.ID, Host: "other.t2.edu.cn", EventType: model.EventNewAsset, Severity: "critical", Summary: "other target", CreatedAt: now})
+	if err := st.SaveScanBatch(t1.ID, nil, evs[:31], now); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SaveScanBatch(t2.ID, nil, evs[31:], now); err != nil {
+		t.Fatal(err)
+	}
+
+	// Filter by target + severity.
+	page1, total, err := st.ListEventsPage(EventFilter{TargetID: t1.ID, Severity: "critical"}, 0, 5)
+	if err != nil || total != 10 || len(page1) != 5 {
+		t.Fatalf("critical page1 got len=%d total=%d err=%v, want 5/10", len(page1), total, err)
+	}
+	// IDs strictly descending and unique across pages.
+	page2, total2, err := st.ListEventsPage(EventFilter{TargetID: t1.ID, Severity: "critical"}, 5, 5)
+	if err != nil || total2 != 10 || len(page2) != 5 {
+		t.Fatalf("critical page2 mismatch: %d/%d", len(page2), total2)
+	}
+	if page1[4].ID <= page2[0].ID {
+		t.Fatalf("page ordering not DESC by id: %d vs %d", page1[4].ID, page2[0].ID)
+	}
+
+	// Event type filter.
+	_, totalOff, err := st.ListEventsPage(EventFilter{TargetID: t1.ID, EventType: string(model.EventAssetOffline)}, 0, 10)
+	if err != nil || totalOff != 10 {
+		t.Fatalf("EventAssetOffline total = %d, want 10", totalOff)
+	}
+
+	// Literal '%' query must NOT act as a wildcard matching all summaries.
+	likeAll, _, err := st.ListEventsFiltered(EventFilter{TargetID: t1.ID, Query: "summary-100%-item", Limit: 100})
+	if err != nil || len(likeAll) != 30 {
+		t.Fatalf("expected 30 matches for summary-100%%-item, got %d (err=%v)", len(likeAll), err)
+	}
+	pctOnly, _, err := st.ListEventsFiltered(EventFilter{TargetID: t1.ID, Query: "%", Limit: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pctOnly) != 31 {
+		t.Fatalf("query '%%' returned %d rows, expected 31 (only literal %% rows), indicating unescaped wildcard", len(pctOnly))
+	}
+
+	// Keyset cursor (BeforeID) consistency.
+	all, totalAll, err := st.ListEventsFiltered(EventFilter{TargetID: t1.ID, Limit: 100})
+	if err != nil || totalAll != 31 || len(all) != 31 {
+		t.Fatalf("expected all 31 target t1 events, got %d/%d", len(all), totalAll)
+	}
+	next, totalNext, err := st.ListEventsFiltered(EventFilter{TargetID: t1.ID, Limit: 100, BeforeID: all[9].ID})
+	if err != nil || totalNext != 31 || len(next) != 21 {
+		t.Fatalf("BeforeID keyset expected 21 remaining, got %d (err=%v)", len(next), err)
+	}
+	for _, e := range next {
+		if e.ID >= all[9].ID {
+			t.Fatalf("keyset returned id %d >= cursor %d", e.ID, all[9].ID)
+		}
+	}
+}
+
+func TestConcurrentReadsDuringWritesOnFileDB(t *testing.T) {
+	st, err := New(filepath.Join(t.TempDir(), "rw.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	target := &model.Target{Name: "t", RootDomain: "example.edu.cn", Enabled: true}
+	if err := st.CreateTarget(target); err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan struct{})
+	var wg sync.WaitGroup
+	errs := make(chan error, 64)
+	// Readers hammer stats + assets while a writer runs transactions.
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-done:
+					return
+				default:
+					if _, err := st.GetStats(); err != nil {
+						select {
+						case errs <- err:
+						default:
+						}
+						return
+					}
+					if _, err := st.ListTargets(); err != nil {
+						select {
+						case errs <- err:
+						default:
+						}
+						return
+					}
+				}
+			}
+		}()
+	}
+	for round := 0; round < 20; round++ {
+		batch := make([]model.Asset, 10)
+		for j := range batch {
+			batch[j] = model.Asset{TargetID: target.ID, Host: string(rune('a'+j)) + ".example.edu.cn", Online: true, StatusCode: 200, LastSeenAt: time.Now()}
+		}
+		if err := st.SaveScanBatch(target.ID, batch, nil, time.Now()); err != nil {
+			t.Errorf("writer SaveScanBatch failed: %v", err)
+			break
+		}
+	}
+	close(done)
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Errorf("concurrent reader error: %v", err)
+	}
+}

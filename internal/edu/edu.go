@@ -240,8 +240,8 @@ func LookupSchool(name string) (SchoolEntry, bool) {
 }
 
 var (
-	eduDomainRe = regexp.MustCompile(`(?i)\b(?:www\.)?([a-z0-9-]+\.edu\.cn)\b`)
-	genDomainRe = regexp.MustCompile(`(?i)https?://(?:www\.)?([a-z0-9-]+\.(?:edu\.cn|cn|com\.cn|org\.cn|net\.cn|com|org))\b`)
+	eduDomainRe  = regexp.MustCompile(`(?i)\b(?:www\.)?([a-z0-9-]+\.edu\.cn)\b`)
+	genDomainRe  = regexp.MustCompile(`(?i)https?://(?:www\.)?([a-z0-9-]+\.(?:edu\.cn|cn|com\.cn|org\.cn|net\.cn|com|org))\b`)
 	noiseDomains = map[string]bool{
 		"bing.com": true, "baidu.com": true, "zhihu.com": true, "weibo.com": true,
 		"qq.com": true, "163.com": true, "sina.com.cn": true, "sohu.com": true,
@@ -329,9 +329,9 @@ func ResolveDomain(ctx context.Context, schoolName string, proxyURL string) Reso
 	limit := min(8, len(ranked))
 	titles := make(map[string]string)
 	var (
-		wg          sync.WaitGroup
-		mu          sync.Mutex
-		matchedAny  bool
+		wg         sync.WaitGroup
+		mu         sync.Mutex
+		matchedAny bool
 	)
 	for i := 0; i < limit; i++ {
 		wg.Add(1)

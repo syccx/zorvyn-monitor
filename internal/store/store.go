@@ -2,231 +2,109 @@ package store
 
 import (
 	"database/sql"
-	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	_ "modernc.org/sqlite"
-	"zorvyn-monitor/internal/edu"
 	"zorvyn-monitor/internal/model"
-	"zorvyn-monitor/internal/plugin"
 )
 
 type Store struct {
-	db *sql.DB
+	db  *sql.DB // read pool (WAL readers do not block on a writer)
+	wdb *sql.DB // single-connection writer pool (all Exec/Begin go here)
 }
 
 func New(dbPath string) (*Store, error) {
-	db, err := sql.Open("sqlite", dbPath)
-	if err != nil {
-		return nil, fmt.Errorf("open sqlite: %w", err)
+	isMem := dbPath == ":memory:" || strings.Contains(dbPath, "mode=memory")
+	s := &Store{}
+	if isMem {
+		db, err := sql.Open("sqlite", dbPath)
+		if err != nil {
+			return nil, fmt.Errorf("open sqlite: %w", err)
+		}
+		db.SetMaxOpenConns(1)
+		_, _ = db.Exec(`PRAGMA journal_mode=MEMORY; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=15000;`)
+		s.db = db
+		s.wdb = db
+		if err := s.migrate(); err != nil {
+			_ = db.Close()
+			return nil, err
+		}
+		return s, nil
 	}
-	db.SetMaxOpenConns(1)
-	_, _ = db.Exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000;`)
-	s := &Store{db: db}
+
+	wdb, err := sql.Open("sqlite", buildSQLiteDSN(dbPath))
+	if err != nil {
+		return nil, fmt.Errorf("open sqlite writer: %w", err)
+	}
+	wdb.SetMaxOpenConns(1)
+	wdb.SetMaxIdleConns(1)
+	if err := wdb.Ping(); err != nil {
+		_ = wdb.Close()
+		return nil, fmt.Errorf("ping sqlite writer: %w", err)
+	}
+
+	rdb, err := sql.Open("sqlite", buildSQLiteDSN(dbPath))
+	if err != nil {
+		_ = wdb.Close()
+		return nil, fmt.Errorf("open sqlite reader: %w", err)
+	}
+	rdb.SetMaxOpenConns(8)
+	rdb.SetMaxIdleConns(4)
+	if err := rdb.Ping(); err != nil {
+		_ = rdb.Close()
+		_ = wdb.Close()
+		return nil, fmt.Errorf("ping sqlite reader: %w", err)
+	}
+
+	s.db = rdb
+	s.wdb = wdb
 	if err := s.migrate(); err != nil {
+		_ = rdb.Close()
+		_ = wdb.Close()
 		return nil, err
 	}
 	return s, nil
 }
 
+// Close closes both pools (for :memory: stores where db == wdb it closes only once).
 func (s *Store) Close() error {
-	return s.db.Close()
-}
-
-func (s *Store) migrate() error {
-	schema := `
-	CREATE TABLE IF NOT EXISTS targets (
-		id INTEGER PRIMARY KEY AUTOINCREMENT,
-		name TEXT NOT NULL,
-		root_domain TEXT NOT NULL UNIQUE,
-		exclude_list TEXT DEFAULT '',
-		interval_hours INTEGER DEFAULT 24,
-		webhook_url TEXT DEFAULT '',
-		enabled INTEGER DEFAULT 1,
-		last_scan_at DATETIME,
-		created_at DATETIME DEFAULT CURRENT_TIMESTAMP
-	);
-
-	CREATE TABLE IF NOT EXISTS assets (
-		id INTEGER PRIMARY KEY AUTOINCREMENT,
-		target_id INTEGER NOT NULL,
-		host TEXT NOT NULL,
-		ips TEXT DEFAULT '',
-		cname TEXT DEFAULT '',
-		txt_records TEXT DEFAULT '',
-		is_cdn INTEGER DEFAULT 0,
-		scheme TEXT DEFAULT '',
-		status_code INTEGER DEFAULT 0,
-		title TEXT DEFAULT '',
-		server TEXT DEFAULT '',
-		tech_stack TEXT DEFAULT '',
-		content_length INTEGER DEFAULT 0,
-		dom_hash TEXT DEFAULT '',
-		cert_issuer TEXT DEFAULT '',
-		cert_sans TEXT DEFAULT '',
-		cert_not_after DATETIME,
-		online INTEGER DEFAULT 0,
-		first_seen_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-		last_seen_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-		UNIQUE(target_id, host)
-	);
-
-	CREATE TABLE IF NOT EXISTS asset_events (
-		id INTEGER PRIMARY KEY AUTOINCREMENT,
-		target_id INTEGER NOT NULL,
-		host TEXT NOT NULL,
-		event_type TEXT NOT NULL,
-		severity TEXT DEFAULT 'info',
-		old_value TEXT DEFAULT '',
-		new_value TEXT DEFAULT '',
-		summary TEXT NOT NULL,
-		created_at DATETIME DEFAULT CURRENT_TIMESTAMP
-	);
-
-	CREATE TABLE IF NOT EXISTS settings (
-		key TEXT PRIMARY KEY,
-		value TEXT NOT NULL
-	);
-
-	CREATE TABLE IF NOT EXISTS custom_schools (
-		name TEXT PRIMARY KEY,
-		edu_type TEXT DEFAULT '',
-		province TEXT DEFAULT '',
-		domain TEXT DEFAULT ''
-	);
-
-	CREATE INDEX IF NOT EXISTS idx_assets_target ON assets(target_id);
-	CREATE INDEX IF NOT EXISTS idx_events_target_time ON asset_events(target_id, created_at DESC);
-	CREATE INDEX IF NOT EXISTS idx_events_host ON asset_events(host, created_at DESC);
-	`
-	if _, err := s.db.Exec(schema); err != nil {
-		return err
-	}
-	// Safe column upgrades for existing DBs
-	_, _ = s.db.Exec(`ALTER TABLE assets ADD COLUMN txt_records TEXT DEFAULT ''`)
-	_, _ = s.db.Exec(`ALTER TABLE assets ADD COLUMN tech_stack TEXT DEFAULT ''`)
-	_, _ = s.db.Exec(`ALTER TABLE assets ADD COLUMN cert_sans TEXT DEFAULT ''`)
-	_, _ = s.db.Exec(`ALTER TABLE assets ADD COLUMN starred INTEGER DEFAULT 0`)
-	_, _ = s.db.Exec(`ALTER TABLE assets ADD COLUMN dangling_cname TEXT DEFAULT ''`)
-	_, _ = s.db.Exec(`ALTER TABLE assets ADD COLUMN screenshot TEXT DEFAULT ''`)
-	_, _ = s.db.Exec(`ALTER TABLE assets ADD COLUMN favicon_hash TEXT DEFAULT ''`)
-	_, _ = s.db.Exec(`ALTER TABLE assets ADD COLUMN cert_issues TEXT DEFAULT ''`)
-	_, _ = s.db.Exec(`ALTER TABLE assets ADD COLUMN ignored INTEGER DEFAULT 0`)
-	_, _ = s.db.Exec(`ALTER TABLE assets ADD COLUMN test_status TEXT DEFAULT ''`)
-	_, _ = s.db.Exec(`ALTER TABLE assets ADD COLUMN notes TEXT DEFAULT ''`)
-	_, _ = s.db.Exec(`ALTER TABLE targets ADD COLUMN category TEXT DEFAULT 'general'`)
-	_, _ = s.db.Exec(`ALTER TABLE targets ADD COLUMN edu_type TEXT DEFAULT ''`)
-	_, _ = s.db.Exec(`ALTER TABLE targets ADD COLUMN edu_vulns INTEGER DEFAULT 0`)
-	return nil
-}
-
-func (s *Store) GetPluginConfig() plugin.Config {
-	var raw string
-	cfg := plugin.Config{
-		EnableExtraPorts: true,
-		AutoScreenshot:   true,
-		DailyDigestHour:  9,
-	}
-	if err := s.db.QueryRow(`SELECT value FROM settings WHERE key = 'plugin_config'`).Scan(&raw); err == nil {
-		_ = json.Unmarshal([]byte(raw), &cfg)
-	}
-	return cfg
-}
-
-func (s *Store) SavePluginConfig(cfg plugin.Config) error {
-	b, err := json.Marshal(cfg)
-	if err != nil {
-		return err
-	}
-	_, err = s.db.Exec(`INSERT INTO settings (key, value) VALUES ('plugin_config', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`, string(b))
-	return err
-}
-
-func (s *Store) CreateTarget(t *model.Target) error {
-	if t.IntervalHours <= 0 {
-		t.IntervalHours = 24
-	}
-	if t.Category == "" {
-		t.Category = "general"
-	}
-	res, err := s.db.Exec(
-		`INSERT INTO targets (name, root_domain, category, edu_type, edu_vulns, exclude_list, interval_hours, webhook_url, enabled) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		t.Name, t.RootDomain, t.Category, t.EduType, t.EduVulns, t.ExcludeList, t.IntervalHours, t.WebhookURL, boolToInt(t.Enabled),
-	)
-	if err != nil {
-		return err
-	}
-	id, _ := res.LastInsertId()
-	t.ID = id
-	t.CreatedAt = time.Now()
-	return nil
-}
-
-func (s *Store) ListTargets() ([]model.Target, error) {
-	rows, err := s.db.Query(`SELECT id, name, root_domain, category, edu_type, edu_vulns, exclude_list, interval_hours, webhook_url, enabled, last_scan_at, created_at FROM targets ORDER BY id DESC`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var list []model.Target
-	for rows.Next() {
-		var t model.Target
-		var enabled int
-		if err := rows.Scan(&t.ID, &t.Name, &t.RootDomain, &t.Category, &t.EduType, &t.EduVulns, &t.ExcludeList, &t.IntervalHours, &t.WebhookURL, &enabled, &t.LastScanAt, &t.CreatedAt); err != nil {
-			return nil, err
+	err := s.db.Close()
+	if s.wdb != nil && s.wdb != s.db {
+		if werr := s.wdb.Close(); err == nil {
+			err = werr
 		}
-		t.Enabled = enabled == 1
-		list = append(list, t)
 	}
-	return list, nil
-}
-
-func (s *Store) GetTarget(id int64) (*model.Target, error) {
-	var t model.Target
-	var enabled int
-	err := s.db.QueryRow(
-		`SELECT id, name, root_domain, category, edu_type, edu_vulns, exclude_list, interval_hours, webhook_url, enabled, last_scan_at, created_at FROM targets WHERE id = ?`, id,
-	).Scan(&t.ID, &t.Name, &t.RootDomain, &t.Category, &t.EduType, &t.EduVulns, &t.ExcludeList, &t.IntervalHours, &t.WebhookURL, &enabled, &t.LastScanAt, &t.CreatedAt)
-	if err != nil {
-		return nil, err
-	}
-	t.Enabled = enabled == 1
-	return &t, nil
-}
-
-func (s *Store) UpdateTarget(t *model.Target) error {
-	if t.IntervalHours <= 0 {
-		t.IntervalHours = 24
-	}
-	_, err := s.db.Exec(
-		`UPDATE targets SET name = ?, exclude_list = ?, interval_hours = ?, webhook_url = ?, enabled = ? WHERE id = ?`,
-		t.Name, t.ExcludeList, t.IntervalHours, t.WebhookURL, boolToInt(t.Enabled), t.ID,
-	)
 	return err
 }
 
-func (s *Store) DeleteTarget(id int64) error {
-	_, _ = s.db.Exec(`DELETE FROM asset_events WHERE target_id = ?`, id)
-	_, _ = s.db.Exec(`DELETE FROM assets WHERE target_id = ?`, id)
-	_, err := s.db.Exec(`DELETE FROM targets WHERE id = ?`, id)
-	return err
-}
+const assetColumns = `id, target_id, host, ips, cname, txt_records, is_cdn, scheme, status_code, title, server, tech_stack, content_length, dom_hash, favicon_hash, cert_issuer, cert_sans, cert_issues, cert_not_after, online, starred, ignored, test_status, notes, dangling_cname, screenshot, first_seen_at, last_seen_at, miss_count, dormant, last_resolved_at, pending_title, pending_dom_hash, asset_tier, edge_category, edge_score, edge_reason, service_state, risk_tags, is_external_vpn, gateway_host, has_password, banner, manual_category, manual_tier, proxy_default, effective_online, sources`
 
-func (s *Store) UpdateTargetScanTime(id int64, t time.Time) error {
-	_, err := s.db.Exec(`UPDATE targets SET last_scan_at = ? WHERE id = ?`, t, id)
-	return err
+func scanAssetRow(scanner interface{ Scan(dest ...any) error }) (model.Asset, error) {
+	var a model.Asset
+	var isCDN, online, starred, ignored, dormant, isExternalVPN, hasPassword, proxyDefault, effectiveOnline int
+	err := scanner.Scan(&a.ID, &a.TargetID, &a.Host, &a.IPs, &a.CNAME, &a.TXTRecords, &isCDN, &a.Scheme, &a.StatusCode, &a.Title, &a.Server, &a.TechStack, &a.ContentLength, &a.DOMHash, &a.FaviconHash, &a.CertIssuer, &a.CertSANs, &a.CertIssues, &a.CertNotAfter, &online, &starred, &ignored, &a.TestStatus, &a.Notes, &a.DanglingCNAME, &a.Screenshot, &a.FirstSeenAt, &a.LastSeenAt, &a.MissCount, &dormant, &a.LastResolvedAt, &a.PendingTitle, &a.PendingDOMHash, &a.AssetTier, &a.EdgeCategory, &a.EdgeScore, &a.EdgeReason, &a.ServiceState, &a.RiskTags, &isExternalVPN, &a.GatewayHost, &hasPassword, &a.Banner, &a.ManualCategory, &a.ManualTier, &proxyDefault, &effectiveOnline, &a.Sources)
+	a.IsCDN = isCDN == 1
+	a.Online = online == 1
+	a.Starred = starred == 1
+	a.Ignored = ignored == 1
+	a.Dormant = dormant == 1
+	a.IsExternalVPN = isExternalVPN == 1
+	a.HasPassword = hasPassword == 1
+	a.ProxyDefault = proxyDefault == 1
+	a.EffectiveOnline = effectiveOnline == 1
+	return a, err
 }
 
 func (s *Store) GetAssetsByTarget(targetID int64) ([]model.Asset, error) {
-	query := `SELECT id, target_id, host, ips, cname, txt_records, is_cdn, scheme, status_code, title, server, tech_stack, content_length, dom_hash, favicon_hash, cert_issuer, cert_sans, cert_issues, cert_not_after, online, starred, ignored, test_status, notes, dangling_cname, screenshot, first_seen_at, last_seen_at FROM assets`
+	query := `SELECT ` + assetColumns + ` FROM assets`
 	var rows *sql.Rows
 	var err error
 	if targetID > 0 {
 		rows, err = s.db.Query(query+` WHERE target_id = ? ORDER BY starred DESC, online DESC, host ASC`, targetID)
 	} else {
-		rows, err = s.db.Query(query + ` ORDER BY starred DESC, online DESC, last_seen_at DESC LIMIT 5000`)
+		rows, err = s.db.Query(query + ` ORDER BY starred DESC, online DESC, last_seen_at DESC`)
 	}
 	if err != nil {
 		return nil, err
@@ -235,32 +113,21 @@ func (s *Store) GetAssetsByTarget(targetID int64) ([]model.Asset, error) {
 
 	var list []model.Asset
 	for rows.Next() {
-		var a model.Asset
-		var isCDN, online, starred, ignored int
-		if err := rows.Scan(&a.ID, &a.TargetID, &a.Host, &a.IPs, &a.CNAME, &a.TXTRecords, &isCDN, &a.Scheme, &a.StatusCode, &a.Title, &a.Server, &a.TechStack, &a.ContentLength, &a.DOMHash, &a.FaviconHash, &a.CertIssuer, &a.CertSANs, &a.CertIssues, &a.CertNotAfter, &online, &starred, &ignored, &a.TestStatus, &a.Notes, &a.DanglingCNAME, &a.Screenshot, &a.FirstSeenAt, &a.LastSeenAt); err != nil {
+		a, err := scanAssetRow(rows)
+		if err != nil {
 			return nil, err
 		}
-		a.IsCDN = isCDN == 1
-		a.Online = online == 1
-		a.Starred = starred == 1
-		a.Ignored = ignored == 1
 		list = append(list, a)
 	}
 	return list, nil
 }
 
 func (s *Store) GetAssetByID(id int64) (*model.Asset, error) {
-	var a model.Asset
-	var isCDN, online, starred, ignored int
-	err := s.db.QueryRow(`SELECT id, target_id, host, ips, cname, txt_records, is_cdn, scheme, status_code, title, server, tech_stack, content_length, dom_hash, favicon_hash, cert_issuer, cert_sans, cert_issues, cert_not_after, online, starred, ignored, test_status, notes, dangling_cname, screenshot, first_seen_at, last_seen_at FROM assets WHERE id = ?`, id).
-		Scan(&a.ID, &a.TargetID, &a.Host, &a.IPs, &a.CNAME, &a.TXTRecords, &isCDN, &a.Scheme, &a.StatusCode, &a.Title, &a.Server, &a.TechStack, &a.ContentLength, &a.DOMHash, &a.FaviconHash, &a.CertIssuer, &a.CertSANs, &a.CertIssues, &a.CertNotAfter, &online, &starred, &ignored, &a.TestStatus, &a.Notes, &a.DanglingCNAME, &a.Screenshot, &a.FirstSeenAt, &a.LastSeenAt)
+	row := s.db.QueryRow(`SELECT `+assetColumns+` FROM assets WHERE id = ?`, id)
+	a, err := scanAssetRow(row)
 	if err != nil {
 		return nil, err
 	}
-	a.IsCDN = isCDN == 1
-	a.Online = online == 1
-	a.Starred = starred == 1
-	a.Ignored = ignored == 1
 	return &a, nil
 }
 
@@ -273,21 +140,26 @@ func (s *Store) ToggleAssetIgnore(id int64) (bool, error) {
 	if cur == 1 {
 		next = 0
 	}
-	_, err := s.db.Exec(`UPDATE assets SET ignored = ? WHERE id = ?`, next, id)
-	return next == 1, err
+	if next == 1 {
+
+		_, err := s.wdb.Exec(`UPDATE assets SET ignored = 1, effective_online = 0 WHERE id = ?`, id)
+		return false, err
+	}
+	_, err := s.wdb.Exec(`UPDATE assets SET ignored = 0, effective_online = CASE WHEN online = 1 AND COALESCE(service_state,'') IN ('live','auth','banner') THEN 1 ELSE 0 END WHERE id = ?`, id)
+	return true, err
 }
 
 func (s *Store) UpdateAssetNotes(id int64, notes string) error {
-	_, err := s.db.Exec(`UPDATE assets SET notes = ? WHERE id = ?`, notes, id)
+	_, err := s.wdb.Exec(`UPDATE assets SET notes = ? WHERE id = ?`, notes, id)
 	return err
 }
 
 func (s *Store) UpdateAssetTestStatus(id int64, testStatus string, notes *string) error {
 	if notes != nil {
-		_, err := s.db.Exec(`UPDATE assets SET test_status = ?, notes = ? WHERE id = ?`, testStatus, *notes, id)
+		_, err := s.wdb.Exec(`UPDATE assets SET test_status = ?, notes = ? WHERE id = ?`, testStatus, *notes, id)
 		return err
 	}
-	_, err := s.db.Exec(`UPDATE assets SET test_status = ? WHERE id = ?`, testStatus, id)
+	_, err := s.wdb.Exec(`UPDATE assets SET test_status = ? WHERE id = ?`, testStatus, id)
 	return err
 }
 
@@ -295,11 +167,11 @@ func (s *Store) GlobalSearchAssets(q string, limit int) ([]model.Asset, error) {
 	if limit <= 0 || limit > 100 {
 		limit = 30
 	}
-	like := "%" + q + "%"
+	like := "%" + escapeLike(q) + "%"
 	rows, err := s.db.Query(`
-		SELECT id, target_id, host, ips, cname, txt_records, is_cdn, scheme, status_code, title, server, tech_stack, content_length, dom_hash, favicon_hash, cert_issuer, cert_sans, cert_issues, cert_not_after, online, starred, ignored, test_status, notes, dangling_cname, screenshot, first_seen_at, last_seen_at
+		SELECT `+assetColumns+`
 		FROM assets
-		WHERE host LIKE ? OR title LIKE ? OR ips LIKE ? OR notes LIKE ?
+		WHERE host LIKE ? ESCAPE '\' OR title LIKE ? ESCAPE '\' OR ips LIKE ? ESCAPE '\' OR notes LIKE ? ESCAPE '\'
 		ORDER BY CASE WHEN host = ? THEN 0 WHEN host LIKE ? THEN 1 ELSE 2 END, online DESC, starred DESC, host ASC
 		LIMIT ?
 	`, like, like, like, like, q, q+"%", limit)
@@ -309,32 +181,13 @@ func (s *Store) GlobalSearchAssets(q string, limit int) ([]model.Asset, error) {
 	defer rows.Close()
 	var list []model.Asset
 	for rows.Next() {
-		var a model.Asset
-		var isCDN, online, starred, ignored int
-		if err := rows.Scan(&a.ID, &a.TargetID, &a.Host, &a.IPs, &a.CNAME, &a.TXTRecords, &isCDN, &a.Scheme, &a.StatusCode, &a.Title, &a.Server, &a.TechStack, &a.ContentLength, &a.DOMHash, &a.FaviconHash, &a.CertIssuer, &a.CertSANs, &a.CertIssues, &a.CertNotAfter, &online, &starred, &ignored, &a.TestStatus, &a.Notes, &a.DanglingCNAME, &a.Screenshot, &a.FirstSeenAt, &a.LastSeenAt); err != nil {
+		a, err := scanAssetRow(rows)
+		if err != nil {
 			return nil, err
 		}
-		a.IsCDN = isCDN == 1
-		a.Online = online == 1
-		a.Starred = starred == 1
-		a.Ignored = ignored == 1
 		list = append(list, a)
 	}
 	return list, nil
-}
-
-func (s *Store) CleanupOldEvents(days int) (int64, error) {
-	if days <= 0 {
-		days = 30
-	}
-	cutoff := time.Now().AddDate(0, 0, -days)
-	res, err := s.db.Exec(`DELETE FROM asset_events WHERE created_at < ?`, cutoff)
-	if err != nil {
-		return 0, err
-	}
-	deleted, _ := res.RowsAffected()
-	_, _ = s.db.Exec(`VACUUM`)
-	return deleted, nil
 }
 
 func (s *Store) ToggleAssetStar(id int64) (bool, error) {
@@ -346,26 +199,40 @@ func (s *Store) ToggleAssetStar(id int64) (bool, error) {
 	if cur == 1 {
 		next = 0
 	}
-	_, err := s.db.Exec(`UPDATE assets SET starred = ? WHERE id = ?`, next, id)
+	_, err := s.wdb.Exec(`UPDATE assets SET starred = ? WHERE id = ?`, next, id)
 	return next == 1, err
 }
 
 func (s *Store) UpdateAssetScreenshot(id int64, path string) error {
-	_, err := s.db.Exec(`UPDATE assets SET screenshot = ? WHERE id = ?`, path, id)
+	_, err := s.wdb.Exec(`UPDATE assets SET screenshot = ? WHERE id = ?`, path, id)
 	return err
 }
 
 func (s *Store) UpdateAssetScreenshotByHost(targetID int64, host, path string) error {
-	_, err := s.db.Exec(`UPDATE assets SET screenshot = ? WHERE target_id = ? AND host = ?`, path, targetID, host)
+	_, err := s.wdb.Exec(`UPDATE assets SET screenshot = ? WHERE target_id = ? AND host = ?`, path, targetID, host)
 	return err
 }
 
 func (s *Store) UpsertAsset(a *model.Asset) error {
-	_, err := s.db.Exec(`
-		INSERT INTO assets (target_id, host, ips, cname, txt_records, is_cdn, scheme, status_code, title, server, tech_stack, content_length, dom_hash, favicon_hash, cert_issuer, cert_sans, cert_issues, cert_not_after, online, dangling_cname, first_seen_at, last_seen_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	// Invariant: never lose manual classification; recompute derived tier/category consistently.
+	var mc, mt string
+	_ = s.db.QueryRow(`SELECT COALESCE(manual_category,''), COALESCE(manual_tier,'') FROM assets WHERE target_id = ? AND host = ?`, a.TargetID, a.Host).Scan(&mc, &mt)
+	if mc != "" && a.ManualCategory == "" {
+		a.ManualCategory = mc
+	}
+	if mt != "" && a.ManualTier == "" {
+		a.ManualTier = mt
+	}
+	if edgeBatchClassifier != nil || edgeClassifier != nil {
+		l := []model.Asset{*a}
+		applyBatchClassifier(l)
+		*a = l[0]
+	}
+	_, err := s.wdb.Exec(`
+		INSERT INTO assets (target_id, host, ips, cname, txt_records, is_cdn, scheme, status_code, title, server, tech_stack, content_length, dom_hash, favicon_hash, cert_issuer, cert_sans, cert_issues, cert_not_after, online, dangling_cname, first_seen_at, last_seen_at, asset_tier, edge_category, edge_score, edge_reason, service_state, risk_tags, is_external_vpn, gateway_host, has_password, banner, manual_category, manual_tier, proxy_default, effective_online, sources)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(target_id, host) DO UPDATE SET
-			ips = excluded.ips,
+			ips = CASE WHEN excluded.ips != '' THEN excluded.ips ELSE assets.ips END,
 			cname = excluded.cname,
 			txt_records = excluded.txt_records,
 			is_cdn = excluded.is_cdn,
@@ -383,51 +250,123 @@ func (s *Store) UpsertAsset(a *model.Asset) error {
 			cert_not_after = excluded.cert_not_after,
 			online = excluded.online,
 			dangling_cname = excluded.dangling_cname,
-			last_seen_at = excluded.last_seen_at
-	`, a.TargetID, a.Host, a.IPs, a.CNAME, a.TXTRecords, boolToInt(a.IsCDN), a.Scheme, a.StatusCode, a.Title, a.Server, a.TechStack, a.ContentLength, a.DOMHash, a.FaviconHash, a.CertIssuer, a.CertSANs, a.CertIssues, a.CertNotAfter, boolToInt(a.Online), a.DanglingCNAME, a.FirstSeenAt, a.LastSeenAt)
+			last_seen_at = CASE WHEN excluded.online = 1 THEN excluded.last_seen_at ELSE COALESCE(assets.last_seen_at, excluded.last_seen_at) END,
+			asset_tier = excluded.asset_tier,
+			edge_category = excluded.edge_category,
+			edge_score = excluded.edge_score,
+			edge_reason = excluded.edge_reason,
+			service_state = excluded.service_state,
+			risk_tags = excluded.risk_tags,
+			is_external_vpn = excluded.is_external_vpn,
+			gateway_host = excluded.gateway_host,
+			has_password = excluded.has_password,
+			banner = excluded.banner,
+			proxy_default = excluded.proxy_default,
+			effective_online = excluded.effective_online,
+			manual_category = CASE WHEN excluded.manual_category != '' OR assets.manual_category = '' THEN excluded.manual_category ELSE assets.manual_category END,
+			manual_tier = CASE WHEN excluded.manual_category != '' OR assets.manual_tier = '' THEN excluded.manual_tier ELSE assets.manual_tier END,
+			sources = CASE WHEN excluded.sources != '' THEN excluded.sources ELSE assets.sources END
+	`, assetInsertArgs(a)...)
 	return err
-}
-
-func (s *Store) InsertEvent(e *model.AssetEvent) error {
-	res, err := s.db.Exec(
-		`INSERT INTO asset_events (target_id, host, event_type, severity, old_value, new_value, summary, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		e.TargetID, e.Host, string(e.EventType), e.Severity, e.OldValue, e.NewValue, e.Summary, e.CreatedAt,
-	)
-	if err != nil {
-		return err
-	}
-	e.ID, _ = res.LastInsertId()
-	return nil
 }
 
 // SaveScanBatch persists all probed assets and diff events in a single SQLite transaction.
 func (s *Store) SaveScanBatch(targetID int64, assets []model.Asset, events []model.AssetEvent, scanTime time.Time) error {
-	tx, err := s.db.Begin()
+	tx, err := s.wdb.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
 
+	manualMap := make(map[string][2]string)
+	srcMap := make(map[string]string)
+	if mrows, mErr := tx.Query(`SELECT host, COALESCE(manual_category,''), COALESCE(manual_tier,''), COALESCE(sources,'') FROM assets WHERE target_id = ?`, targetID); mErr == nil {
+		for mrows.Next() {
+			var h, mc, mt, src string
+			if mrows.Scan(&h, &mc, &mt, &src) == nil {
+				if mc != "" || mt != "" {
+					manualMap[h] = [2]string{mc, mt}
+				}
+				if src != "" {
+					srcMap[h] = src
+				}
+			}
+		}
+		mrows.Close()
+	}
+	for i := range assets {
+		a := &assets[i]
+		if mm, ok := manualMap[a.Host]; ok {
+			if a.ManualCategory == "" && mm[0] != "" {
+				a.ManualCategory = mm[0]
+			}
+			if a.ManualTier == "" && mm[1] != "" {
+				a.ManualTier = mm[1]
+			}
+		}
+		a.Sources = MergeSources(a.Sources, srcMap[a.Host])
+	}
+
+	for i := range assets {
+		a := &assets[i]
+		if a.WildcardZone == "" && a.ServiceState != model.ServiceStateWildcard {
+			continue
+		}
+		if _, err := tx.Exec(`UPDATE assets SET service_state = ?, effective_online = 0, is_external_vpn = 0 WHERE target_id = ? AND host = ?`,
+			model.ServiceStateWildcard, targetID, a.Host); err != nil {
+			return err
+		}
+	}
+
+	upsertList := make([]model.Asset, 0, len(assets))
+	for i := range assets {
+		if assets[i].WildcardZone == "" && assets[i].ServiceState != model.ServiceStateWildcard {
+			upsertList = append(upsertList, assets[i])
+		}
+	}
+	if len(upsertList) > 0 {
+		applyBatchClassifier(upsertList)
+	}
+
 	assetStmt, err := tx.Prepare(`
-		INSERT INTO assets (target_id, host, ips, cname, txt_records, is_cdn, scheme, status_code, title, server, tech_stack, content_length, dom_hash, favicon_hash, cert_issuer, cert_sans, cert_issues, cert_not_after, online, dangling_cname, first_seen_at, last_seen_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO assets (target_id, host, ips, cname, txt_records, is_cdn, scheme, status_code, title, server, tech_stack, content_length, dom_hash, favicon_hash, cert_issuer, cert_sans, cert_issues, cert_not_after, online, dangling_cname, first_seen_at, last_seen_at, asset_tier, edge_category, edge_score, edge_reason, service_state, risk_tags, is_external_vpn, gateway_host, has_password, banner, manual_category, manual_tier, proxy_default, effective_online, sources, miss_count, dormant, last_resolved_at, pending_title, pending_dom_hash)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(target_id, host) DO UPDATE SET
-			ips = excluded.ips, cname = excluded.cname, txt_records = excluded.txt_records,
+			ips = CASE WHEN excluded.ips != '' THEN excluded.ips ELSE assets.ips END, cname = excluded.cname, txt_records = excluded.txt_records,
 			is_cdn = excluded.is_cdn, scheme = excluded.scheme, status_code = excluded.status_code,
 			title = excluded.title, server = excluded.server, tech_stack = excluded.tech_stack,
 			content_length = excluded.content_length, dom_hash = excluded.dom_hash, favicon_hash = excluded.favicon_hash,
 			cert_issuer = excluded.cert_issuer, cert_sans = excluded.cert_sans, cert_issues = excluded.cert_issues,
 			cert_not_after = excluded.cert_not_after, online = excluded.online, dangling_cname = excluded.dangling_cname,
-			last_seen_at = excluded.last_seen_at
+			last_seen_at = CASE WHEN excluded.online = 1 THEN excluded.last_seen_at ELSE COALESCE(assets.last_seen_at, excluded.last_seen_at) END,
+			asset_tier = excluded.asset_tier, edge_category = excluded.edge_category,
+			edge_score = excluded.edge_score, edge_reason = excluded.edge_reason,
+			service_state = excluded.service_state, risk_tags = excluded.risk_tags,
+			is_external_vpn = excluded.is_external_vpn, gateway_host = excluded.gateway_host,
+			has_password = excluded.has_password, banner = excluded.banner,
+			proxy_default = excluded.proxy_default, effective_online = excluded.effective_online,
+			manual_category = CASE WHEN excluded.manual_category != '' OR assets.manual_category = '' THEN excluded.manual_category ELSE assets.manual_category END,
+			manual_tier = CASE WHEN excluded.manual_category != '' OR assets.manual_tier = '' THEN excluded.manual_tier ELSE assets.manual_tier END,
+			miss_count = CASE WHEN excluded.miss_count < 0 THEN assets.miss_count ELSE excluded.miss_count END,
+			dormant = excluded.dormant,
+			last_resolved_at = COALESCE(excluded.last_resolved_at, assets.last_resolved_at),
+			pending_title = excluded.pending_title,
+			pending_dom_hash = excluded.pending_dom_hash,
+			sources = CASE WHEN excluded.sources != '' THEN excluded.sources ELSE assets.sources END
 	`)
 	if err != nil {
 		return err
 	}
 	defer assetStmt.Close()
 
-	for i := range assets {
-		a := &assets[i]
-		if _, err := assetStmt.Exec(a.TargetID, a.Host, a.IPs, a.CNAME, a.TXTRecords, boolToInt(a.IsCDN), a.Scheme, a.StatusCode, a.Title, a.Server, a.TechStack, a.ContentLength, a.DOMHash, a.FaviconHash, a.CertIssuer, a.CertSANs, a.CertIssues, a.CertNotAfter, boolToInt(a.Online), a.DanglingCNAME, a.FirstSeenAt, a.LastSeenAt); err != nil {
+	for i := range upsertList {
+		a := &upsertList[i]
+		missCount := a.MissCount
+		if a.SkipProbe {
+			missCount = -1
+		}
+		args := append(assetInsertArgs(a), missCount, boolToInt(a.Dormant), dbTimePtr(a.LastResolvedAt), a.PendingTitle, a.PendingDOMHash)
+		if _, err := assetStmt.Exec(args...); err != nil {
 			return err
 		}
 	}
@@ -440,74 +379,165 @@ func (s *Store) SaveScanBatch(targetID int64, assets []model.Asset, events []mod
 		defer evStmt.Close()
 		for i := range events {
 			e := &events[i]
-			if _, err := evStmt.Exec(e.TargetID, e.Host, string(e.EventType), e.Severity, e.OldValue, e.NewValue, e.Summary, e.CreatedAt); err != nil {
+			if _, err := evStmt.Exec(e.TargetID, e.Host, string(e.EventType), e.Severity, e.OldValue, e.NewValue, e.Summary, dbTimeOrNow(e.CreatedAt)); err != nil {
 				return err
 			}
 		}
 	}
 
-	if _, err := tx.Exec(`UPDATE targets SET last_scan_at = ? WHERE id = ?`, scanTime, targetID); err != nil {
+	if _, err := tx.Exec(`UPDATE targets SET last_scan_at = ? WHERE id = ?`, dbTimeOrNow(scanTime), targetID); err != nil {
 		return err
 	}
 	return tx.Commit()
 }
 
-func (s *Store) ListEvents(targetID int64, limit int) ([]model.AssetEvent, error) {
-	if limit <= 0 {
-		limit = 150
-	}
-	var rows *sql.Rows
-	var err error
-	if targetID > 0 {
-		rows, err = s.db.Query(`SELECT id, target_id, host, event_type, severity, old_value, new_value, summary, created_at FROM asset_events WHERE target_id = ? ORDER BY created_at DESC LIMIT ?`, targetID, limit)
-	} else {
-		rows, err = s.db.Query(`SELECT id, target_id, host, event_type, severity, old_value, new_value, summary, created_at FROM asset_events ORDER BY created_at DESC LIMIT ?`, limit)
-	}
+// ResetTargetBaseline clears change history and marks target for a fresh baseline scan
+// on the next run while preserving assets' starred/notes/test_status/ignored metadata.
+func (s *Store) ResetTargetBaseline(targetID int64) (int64, error) {
+	tx, err := s.wdb.Begin()
 	if err != nil {
-		return nil, err
+		return 0, err
 	}
-	defer rows.Close()
-	return scanEvents(rows)
+	defer tx.Rollback()
+	res, err := tx.Exec(`DELETE FROM asset_events WHERE target_id = ?`, targetID)
+	if err != nil {
+		return 0, err
+	}
+	deleted, _ := res.RowsAffected()
+	if _, err := tx.Exec(`UPDATE targets SET last_scan_at = NULL, scan_seq = 0 WHERE id = ?`, targetID); err != nil {
+		return 0, err
+	}
+	if _, err := tx.Exec(`UPDATE assets SET pending_title = '', pending_dom_hash = '', miss_count = 0 WHERE target_id = ?`, targetID); err != nil {
+		return 0, err
+	}
+	if _, err := tx.Exec(`DELETE FROM seen_hosts WHERE target_id = ?`, targetID); err != nil {
+		return 0, err
+	}
+	return deleted, tx.Commit()
 }
 
-func (s *Store) ListEventsByHost(host string) ([]model.AssetEvent, error) {
-	rows, err := s.db.Query(`SELECT id, target_id, host, event_type, severity, old_value, new_value, summary, created_at FROM asset_events WHERE host = ? ORDER BY created_at DESC LIMIT 100`, host)
+// PurgeLegacyOfflineEvents removes the ASSET_OFFLINE events written by the
+// pre-fix binary (summary wording "原状态码 N") together with the legacy
+// restore events ("HTTP ..." NewValue format) that directly answer them.
+// Modern recovery events ("https [200] ...") are never deleted by this purge.
+func (s *Store) PurgeLegacyOfflineEvents() (int64, error) {
+	tx, err := s.wdb.Begin()
 	if err != nil {
-		return nil, err
+		return 0, err
 	}
-	defer rows.Close()
-	return scanEvents(rows)
-}
+	defer tx.Rollback()
 
-func scanEvents(rows *sql.Rows) ([]model.AssetEvent, error) {
-	var list []model.AssetEvent
-	for rows.Next() {
-		var e model.AssetEvent
-		var et string
-		if err := rows.Scan(&e.ID, &e.TargetID, &e.Host, &et, &e.Severity, &e.OldValue, &e.NewValue, &e.Summary, &e.CreatedAt); err != nil {
-			return nil, err
+	legacyOffTimes := map[string][]time.Time{}
+	orows, err := tx.Query(`SELECT host, created_at FROM asset_events WHERE event_type='ASSET_OFFLINE' AND summary LIKE '%原状态码%'`)
+	if err != nil {
+		return 0, err
+	}
+	for orows.Next() {
+		var h string
+		var t time.Time
+		if err := orows.Scan(&h, &t); err != nil {
+			orows.Close()
+			return 0, err
 		}
-		e.EventType = model.EventType(et)
-		list = append(list, e)
+		legacyOffTimes[h] = append(legacyOffTimes[h], t)
 	}
-	return list, nil
+	orows.Close()
+
+	nrows, err := tx.Query(`SELECT id, host, created_at, COALESCE(new_value,'') FROM asset_events WHERE event_type='ASSET_ONLINE'`)
+	if err != nil {
+		return 0, err
+	}
+	var onlineIDs []int64
+	for nrows.Next() {
+		var id int64
+		var h, newValue string
+		var t time.Time
+		if err := nrows.Scan(&id, &h, &t, &newValue); err != nil {
+			nrows.Close()
+			return 0, err
+		}
+
+		if !strings.HasPrefix(newValue, "HTTP ") {
+			continue
+		}
+
+		for _, ot := range legacyOffTimes[h] {
+			if !ot.After(t) && t.Sub(ot) <= 72*time.Hour {
+				onlineIDs = append(onlineIDs, id)
+				break
+			}
+		}
+	}
+	nrows.Close()
+
+	delOnline := 0
+	for _, id := range onlineIDs {
+		res, err := tx.Exec(`DELETE FROM asset_events WHERE id = ?`, id)
+		if err != nil {
+			return 0, err
+		}
+		if n, err := res.RowsAffected(); err == nil {
+			delOnline += int(n)
+		}
+	}
+
+	res, err := tx.Exec(`DELETE FROM asset_events WHERE event_type='ASSET_OFFLINE' AND summary LIKE '%原状态码%'`)
+	if err != nil {
+		return 0, err
+	}
+	offline, _ := res.RowsAffected()
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return int64(delOnline) + offline, nil
 }
 
-func (s *Store) GetStats() (*model.DashboardStats, error) {
-	st := &model.DashboardStats{}
-	_ = s.db.QueryRow(`SELECT COUNT(*) FROM targets`).Scan(&st.TotalTargets)
-	_ = s.db.QueryRow(`SELECT COUNT(*) FROM assets`).Scan(&st.TotalAssets)
-	_ = s.db.QueryRow(`SELECT COUNT(*) FROM assets WHERE online = 1`).Scan(&st.OnlineAssets)
-	since := time.Now().Add(-24 * time.Hour)
-	_ = s.db.QueryRow(`SELECT COUNT(*) FROM asset_events WHERE created_at >= ?`, since).Scan(&st.EventsLast24h)
-	return st, nil
+// CleanupOfflineAssets removes offline (and non-starred, non-ignored) assets whose last time
+// they were actually seen online (last_seen_at) is before the cutoff. last_resolved_at is NOT
+// used here because DNS can keep resolving to an unreachable placeholder IP for months.
+// If days <= 0 it removes all confirmed-offline (online = 0 AND service_state != 'wildcard') non-starred non-ignored assets.
+func (s *Store) CleanupOfflineAssets(targetID int64, days int) (int64, error) {
+
+	cond := `online = 0 AND starred = 0 AND ignored = 0 AND COALESCE(service_state, '') NOT IN ('wildcard')`
+	var args []any
+	if targetID > 0 {
+		cond += ` AND target_id = ?`
+		args = append(args, targetID)
+	}
+	if days > 0 {
+		cutoff := time.Now().AddDate(0, 0, -days)
+		cond += ` AND last_seen_at < ?`
+		args = append(args, dbTime(cutoff))
+	}
+
+	res, err := s.wdb.Exec(`DELETE FROM assets WHERE `+cond, args...)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
 }
 
-func (s *Store) CountTargetEvents24h(targetID int64) int {
-	var c int
-	since := time.Now().Add(-24 * time.Hour)
-	_ = s.db.QueryRow(`SELECT COUNT(*) FROM asset_events WHERE target_id = ? AND created_at >= ?`, targetID, since).Scan(&c)
-	return c
+// CleanupHistoricalNoise purges historical Fake-IP IP_CHANGE events and ghost Fake-IP assets once.
+func (s *Store) CleanupHistoricalNoise() (int64, int64) {
+	evRes, _ := s.wdb.Exec(`
+		DELETE FROM asset_events WHERE event_type = 'IP_CHANGE' AND (
+			old_value LIKE '127.%' OR new_value LIKE '127.%' OR
+			old_value LIKE '198.18.%' OR new_value LIKE '198.18.%' OR
+			old_value LIKE '198.19.%' OR new_value LIKE '198.19.%'
+		)
+	`)
+
+	_, _ = s.wdb.Exec(`DELETE FROM asset_events WHERE (event_type = 'ASSET_OFFLINE' OR event_type = 'ASSET_ONLINE') AND host IN (SELECT host FROM assets WHERE ips LIKE '127.%')`)
+	var evDeleted int64
+	if evRes != nil {
+		evDeleted, _ = evRes.RowsAffected()
+	}
+	assetRes, _ := s.wdb.Exec(`DELETE FROM assets WHERE ips != '' AND (ips LIKE '127.%' OR ips LIKE '198.18.%' OR ips LIKE '198.19.%')`)
+	var assetDeleted int64
+	if assetRes != nil {
+		assetDeleted, _ = assetRes.RowsAffected()
+	}
+	return evDeleted, assetDeleted
 }
 
 func boolToInt(b bool) int {
@@ -517,50 +547,78 @@ func boolToInt(b bool) int {
 	return 0
 }
 
-func (s *Store) ListCustomSchools() ([]edu.SchoolEntry, error) {
-	rows, err := s.db.Query(`SELECT name, edu_type, province, domain FROM custom_schools`)
-	if err != nil {
-		return nil, err
+func assetInsertArgs(a *model.Asset) []any {
+	return []any{
+		a.TargetID, a.Host, a.IPs, a.CNAME, a.TXTRecords, boolToInt(a.IsCDN), a.Scheme, a.StatusCode,
+		a.Title, a.Server, a.TechStack, a.ContentLength, a.DOMHash, a.FaviconHash,
+		a.CertIssuer, a.CertSANs, a.CertIssues, dbTimePtr(a.CertNotAfter), boolToInt(a.Online), a.DanglingCNAME,
+		dbTimeOrNow(a.FirstSeenAt), dbTimeOrNow(a.LastSeenAt),
+		a.AssetTier, a.EdgeCategory, a.EdgeScore, a.EdgeReason,
+		a.ServiceState, a.RiskTags, boolToInt(a.IsExternalVPN), a.GatewayHost, boolToInt(a.HasPassword),
+		a.Banner, a.ManualCategory, a.ManualTier, boolToInt(a.ProxyDefault), boolToInt(a.EffectiveOnline), a.Sources,
 	}
-	defer rows.Close()
-	var list []edu.SchoolEntry
-	for rows.Next() {
-		var e edu.SchoolEntry
-		if err := rows.Scan(&e.Name, &e.EduType, &e.Province, &e.Domain); err != nil {
-			return nil, err
-		}
-		e.Custom = true
-		list = append(list, e)
-	}
-	return list, nil
-}
-
-func (s *Store) SaveCustomSchools(entries []edu.SchoolEntry) error {
-	tx, err := s.db.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	stmt, err := tx.Prepare(`INSERT INTO custom_schools (name, edu_type, province, domain) VALUES (?, ?, ?, ?)
-		ON CONFLICT(name) DO UPDATE SET
-			edu_type = COALESCE(NULLIF(excluded.edu_type, ''), custom_schools.edu_type),
-			province = COALESCE(NULLIF(excluded.province, ''), custom_schools.province),
-			domain = COALESCE(NULLIF(excluded.domain, ''), custom_schools.domain)`)
-	if err != nil {
-		return err
-	}
-	defer stmt.Close()
-	for _, e := range entries {
-		if _, err := stmt.Exec(e.Name, e.EduType, e.Province, e.Domain); err != nil {
-			return err
-		}
-	}
-	return tx.Commit()
 }
 
 // CleanupFakeIPAssets removes offline ghost assets that were falsely recorded due to TUN Fake-IP (127.255.x.x / 198.18.x.x).
 func (s *Store) CleanupFakeIPAssets() (int64, error) {
-	res, err := s.db.Exec(`DELETE FROM assets WHERE online = 0 AND (ips LIKE '127.255.%' OR ips LIKE '198.18.%' OR ips LIKE '198.19.%')`)
+	res, err := s.wdb.Exec(`DELETE FROM assets WHERE ips LIKE '127.%' OR ips LIKE '198.18.%' OR ips LIKE '198.19.%'`)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
+// MergeSources returns a sorted, deduplicated comma-joined union of two source lists.
+func MergeSources(a, b string) string {
+	seen := map[string]bool{}
+	var out []string
+	for _, part := range []string{a, b} {
+		for _, s := range strings.Split(part, ",") {
+			s = strings.TrimSpace(s)
+			if s != "" && !seen[s] {
+				seen[s] = true
+				out = append(out, s)
+			}
+		}
+	}
+	if len(out) == 0 {
+		return ""
+	}
+	// Keep deterministic order without importing sort at call sites repeatedly
+	sortStrings(out)
+	return strings.Join(out, ",")
+}
+
+func sortStrings(in []string) {
+	for i := 1; i < len(in); i++ {
+		for j := i; j > 0 && in[j] < in[j-1]; j-- {
+			in[j], in[j-1] = in[j-1], in[j]
+		}
+	}
+}
+
+// CleanupOrphanAssets deletes assets whose target_id no longer exists in targets
+// (historical legacy bug wrote target_id=0 rows that are never rescanned or owned).
+func (s *Store) CleanupOrphanAssets() (int64, error) {
+	_, _ = s.wdb.Exec(`DELETE FROM seen_hosts WHERE target_id NOT IN (SELECT id FROM targets)`)
+	res, err := s.wdb.Exec(`DELETE FROM assets WHERE target_id NOT IN (SELECT id FROM targets)`)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
+// CleanupDomainParkingAssets removes historical domain-parking mirror placeholder rows
+// whose title marks a domain-for-sale page and which share one page signature across >= 8 hosts.
+func (s *Store) CleanupDomainParkingAssets() (int64, error) {
+	// Remove only non-starred, non-annotated parking rows on targets with wildcard parking
+	res, err := s.wdb.Exec(`
+		DELETE FROM assets WHERE starred = 0 AND COALESCE(notes,'') = '' AND COALESCE(manual_category,'') = '' AND (
+			LOWER(title) LIKE '%域名可以转让%' OR LOWER(title) LIKE '%domain for sale%' OR
+			LOWER(title) LIKE '%buy this domain%'
+		) AND target_id IN (
+			SELECT target_id FROM assets GROUP BY target_id, title HAVING COUNT(*) >= 8
+		)`)
 	if err != nil {
 		return 0, err
 	}

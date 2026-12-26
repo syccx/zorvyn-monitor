@@ -1,5 +1,8 @@
 # Binaries & build outputs
 *.exe
+*.exe.bak*
+*.exe.prev*
+*.exe~
 *.dll
 *.so
 *.dylib
@@ -11,11 +14,22 @@ zorvyn-monitor
 *.db
 *.db-shm
 *.db-wal
+*.db.bak*
 *.sqlite*
+
+# Backups archive directory
+backups/
 
 # Captured screenshots & logs
 screenshots/
 *.log
+*.log.*
+*.err
+*.err.*
+*.bak
+*.orig
+*.pid
+*.out
 
 # IDE / OS / Env
 .vscode/

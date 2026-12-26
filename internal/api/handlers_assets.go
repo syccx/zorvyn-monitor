@@ -1,0 +1,325 @@
+package api
+
+import (
+	"encoding/json"
+	"net/http"
+	"strconv"
+	"strings"
+	"zorvyn-monitor/internal/collector"
+	"zorvyn-monitor/internal/model"
+	"zorvyn-monitor/internal/store"
+)
+
+func (s *Server) handleListAssets(w http.ResponseWriter, r *http.Request) {
+	targetID, _ := strconv.ParseInt(r.URL.Query().Get("target_id"), 10, 64)
+	list, err := s.store.GetAssetsByTarget(targetID)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	if list == nil {
+		list = []model.Asset{}
+	}
+	writeJSON(w, 200, list)
+}
+
+func (s *Server) handleAssetEvents(w http.ResponseWriter, r *http.Request) {
+	host := r.PathValue("host")
+	targetID, _ := strconv.ParseInt(r.URL.Query().Get("target_id"), 10, 64)
+	list, err := s.store.ListEventsByHost(targetID, host)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	if list == nil {
+		list = []model.AssetEvent{}
+	}
+	writeJSON(w, 200, list)
+}
+
+func (s *Server) handleListEvents(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	targetID, _ := strconv.ParseInt(q.Get("target_id"), 10, 64)
+	limit, _ := strconv.Atoi(q.Get("limit"))
+	if limit <= 0 || limit > 2000 {
+		limit = 300
+	}
+	paged := q.Get("paged") == "1" || q.Get("paged") == "true"
+	offset, _ := strconv.Atoi(q.Get("offset"))
+	if offset < 0 {
+		offset = 0
+	}
+	if paged {
+
+		pageSize, _ := strconv.Atoi(q.Get("page_size"))
+		if pageSize <= 0 || pageSize > 200 {
+			pageSize = 24
+		}
+		evs, total, err := s.store.ListEventsPage(store.EventFilter{
+			TargetID:  targetID,
+			EventType: q.Get("event_type"),
+			Severity:  q.Get("severity"),
+			Query:     q.Get("q"),
+		}, offset, pageSize)
+		if err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		if evs == nil {
+			evs = []model.AssetEvent{}
+		}
+		writeJSON(w, 200, map[string]any{"events": evs, "total": total})
+		return
+	}
+
+	list, _, err := s.store.ListEventsFiltered(store.EventFilter{
+		TargetID:  targetID,
+		Limit:     limit,
+		BeforeID:  parseInt64Default(q.Get("before_id"), 0),
+		EventType: q.Get("event_type"),
+		Severity:  q.Get("severity"),
+		Query:     q.Get("q"),
+	})
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	if list == nil {
+		list = []model.AssetEvent{}
+	}
+	writeJSON(w, 200, list)
+}
+
+func parseInt64Default(s string, def int64) int64 {
+	v, err := strconv.ParseInt(s, 10, 64)
+	if err != nil {
+		return def
+	}
+	return v
+}
+
+func (s *Server) handleToggleStar(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeErr(w, 400, "invalid id")
+		return
+	}
+	starred, err := s.store.ToggleAssetStar(id)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]bool{"starred": starred})
+}
+
+func (s *Server) handleToggleIgnore(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeErr(w, 400, "invalid id")
+		return
+	}
+	ignored, err := s.store.ToggleAssetIgnore(id)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]bool{"ignored": ignored})
+}
+
+func (s *Server) handleUpdateNotes(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeErr(w, 400, "invalid id")
+		return
+	}
+	var body struct {
+		Notes string `json:"notes"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, 400, "invalid JSON")
+		return
+	}
+	if err := s.store.UpdateAssetNotes(id, strings.TrimSpace(body.Notes)); err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]string{"status": "saved"})
+}
+
+func (s *Server) handleUpdateTestStatus(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeErr(w, 400, "invalid id")
+		return
+	}
+	var body struct {
+		TestStatus string  `json:"test_status"`
+		Notes      *string `json:"notes"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, 400, "invalid JSON")
+		return
+	}
+	switch body.TestStatus {
+	case "", "tested_safe", "tested_vuln", "retest":
+	default:
+		writeErr(w, 400, "invalid test_status")
+		return
+	}
+	if body.Notes != nil {
+		trimmed := strings.TrimSpace(*body.Notes)
+		body.Notes = &trimmed
+	}
+	if err := s.store.UpdateAssetTestStatus(id, body.TestStatus, body.Notes); err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]string{"test_status": body.TestStatus})
+}
+
+func (s *Server) handleGlobalSearch(w http.ResponseWriter, r *http.Request) {
+	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	if q == "" {
+		writeJSON(w, 200, map[string]any{"assets": []model.Asset{}})
+		return
+	}
+	list, err := s.store.GlobalSearchAssets(q, 30)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	if list == nil {
+		list = []model.Asset{}
+	}
+	writeJSON(w, 200, map[string]any{"assets": list})
+}
+
+func (s *Server) handleCleanup(w http.ResponseWriter, r *http.Request) {
+	days, _ := strconv.Atoi(r.URL.Query().Get("days"))
+	if days <= 0 {
+		days = 30
+	}
+	deleted, err := s.store.CleanupOldEvents(days)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]any{"deleted": deleted, "days": days})
+}
+
+func (s *Server) handleCleanupOffline(w http.ResponseWriter, r *http.Request) {
+	targetID, _ := strconv.ParseInt(r.URL.Query().Get("target_id"), 10, 64)
+	days, err := strconv.Atoi(r.URL.Query().Get("days"))
+	if err != nil || days < 0 {
+		days = 0
+	}
+	deleted, err := s.store.CleanupOfflineAssets(targetID, days)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]any{"deleted_offline": deleted, "days": days, "target_id": targetID})
+}
+
+func (s *Server) handleReclassify(w http.ResponseWriter, r *http.Request) {
+	n, err := s.store.ReclassifyAll()
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]any{"reclassified": n})
+}
+
+func (s *Server) handleUpdateClassification(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeErr(w, 400, "invalid id")
+		return
+	}
+	var body struct {
+		ManualCategory string `json:"manual_category"`
+		ManualTier     string `json:"manual_tier"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, 400, "invalid JSON")
+		return
+	}
+	body.ManualCategory = strings.TrimSpace(body.ManualCategory)
+	body.ManualTier = strings.TrimSpace(body.ManualTier)
+	if body.ManualCategory != "" && !collector.IsValidManualCategory(body.ManualCategory) {
+		writeErr(w, 400, "不支持的边缘分类名称")
+		return
+	}
+	switch body.ManualTier {
+	case "", "core", "edge":
+	default:
+		writeErr(w, 400, "manual_tier 只能是 core、edge 或留空")
+		return
+	}
+	a, err := s.store.UpdateAssetManualCategory(id, body.ManualTier, body.ManualCategory)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, 200, a)
+}
+
+func (s *Server) handleBatchIgnore(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		TargetID       int64  `json:"target_id"`
+		Field          string `json:"field"`
+		Value          string `json:"value"`
+		MatchMode      string `json:"match_mode"`
+		ExcludeIgnored bool   `json:"exclude_ignored"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, 400, "invalid JSON")
+		return
+	}
+	n, err := s.store.BatchIgnoreSimilar(body.TargetID, strings.TrimSpace(body.Field), strings.TrimSpace(body.Value), body.MatchMode, body.ExcludeIgnored)
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ignored_count": n})
+}
+
+func (s *Server) handleIntranetExposed(w http.ResponseWriter, r *http.Request) {
+	targetID, _ := strconv.ParseInt(r.URL.Query().Get("target_id"), 10, 64)
+	list, err := s.store.GetAssetsByTarget(targetID)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	out := make([]model.Asset, 0)
+	for _, a := range list {
+		if a.ServiceState == model.ServiceStateIntranetPublished || model.HasTag(a.RiskTags, "intranet_exposed") {
+			if !a.Ignored {
+				out = append(out, a)
+			}
+		}
+	}
+	writeJSON(w, 200, out)
+}
+
+func (s *Server) handleEdgeMeta(w http.ResponseWriter, r *http.Request) {
+	type stateItem struct {
+		Key   string `json:"key"`
+		Label string `json:"label"`
+	}
+	states := []string{
+		model.ServiceStateLive, model.ServiceStateAuth, model.ServiceStateIntranetPublished,
+		model.ServiceStateBlock, model.ServiceStateProxyDefault, model.ServiceStateSoft404,
+		model.ServiceStateUnconfigured, model.ServiceStateError, model.ServiceStateBanner,
+		model.ServiceStateWebVPN, model.ServiceStateWildcard, model.ServiceStateOffline,
+	}
+	sList := make([]stateItem, 0, len(states))
+	for _, st := range states {
+		sList = append(sList, stateItem{Key: st, Label: collector.ServiceStateLabel(st)})
+	}
+	writeJSON(w, 200, map[string]any{
+		"categories":      append([]string{collector.CoreCategory}, collector.EdgeCategories...),
+		"edge_categories": collector.EdgeCategories,
+		"service_states":  sList,
+	})
+}

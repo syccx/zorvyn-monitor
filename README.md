@@ -7,17 +7,58 @@
 ## 核心特性
 
 ### 1. 多维资产发现与防误报引擎
-- **多源被动采集**：内置 10 个免 Key 免费被动源（IP138、URLScan、RapidDNS、crt.sh、HackerTarget、Anubis、AlienVault、CertSpotter、Wayback、SubdomainCenter），可选接入 Subfinder CLI 及 FOFA / 奇安信 Hunter / 360 Quake。
-- **主动探测与门户深挖**：内置常见前缀探测、子域排列变异、JS/LinkFinder 递归提取、TLS SAN 扩展与门户 2 级爬取。
-- **TUN Fake-IP 穿透与泛解析过滤**：自动识别代理软件 TUN 模式下的 `127.x.x.x` / `198.18.x.x` Fake-IP 并通过 AliDNS / DNSPod DoH 核验真实公网解析；通过 3 点并发随机子域探测过滤单 IP 及轮询型泛解析噪音。
+- **多源被动采集（无 FOFA 也能自主发现）**：默认开启多路免 Key 被动源直连（IP138、URLScan、RapidDNS、TH-C、ScanMalware、ShodanCT、SubdomainCenter、CertSpotter，以及内置原生限速直连客户端 `HackerTarget-API`），均带全局令牌桶限速与 429/503 指数退避；旧的 `hackerTargetPlugin`、crt.sh、Anubis、Wayback 等保留为 `enable_legacy_passive` 兼容开关，另可选接入 Subfinder CLI、OTX（配置 Key 后开启）及 FOFA / 奇安信 Hunter / 360 Quake。前端「插件与设置」拆分为 **运行与巡检、插件管理、测绘与密钥、探测与发现、告警与日报、生命周期与维护** 6 个子页；插件列表由后端 `GET /api/plugins` 下发，支持在 `plugin_overrides` 中逐源单独启停（优先级高于 `enable_legacy_passive`，未填 Key 的源即使单独打开也不会空跑），并保留未保存修改提醒。
+- **主动 DNS 推演与门户深挖**：约千词通用业务前缀探测、角色兄弟/编号互换（`role5-sams`、`nc <-> self` 等）、移动端 `m_` 与管理/平台词缀变体、通用词干 `-lab` / `+gl` 保留预算组合、嵌套子域前缀与共享公网 IP 的 IP138 反查；叠加 JS/LinkFinder 递归提取、TLS 证书 SAN 扩展与官网门户 2 级爬取。DNS 候选解析遇到瞬时超时会自动绕过短时负缓存重试一次。
+- **跨轮候选反馈（防被动源抖动丢资产）**：把每轮实际探查过的候选名（含非标端口尝试过的裸域名）持久化到 `seen_hosts`；下一轮自动反哺历史裸候选进入复探，避免某个被动源本轮超时未返回就让原本在线的业务资产掉出候选集。
+- **TUN Fake-IP 穿透与泛解析过滤**：自动识别代理软件 TUN 模式下的 `127.x.x.x` / `198.18.x.x` Fake-IP 并通过 AliDNS DoH 核验真实公网解析；泛解析区需**两个独立随机标签解析结果相交**才注册，过滤单 IP 及轮询型泛解析噪音，并识别嵌套泛解析区（如 `*.tsgvpn2.example.edu.cn`）。
+- **高负载下 HTTP 探测韧性**：CNAME 查询异步非阻塞（不再让每个 worker 空等 2.2s 拖垮并发槽位）；全局 TCP 拨号平滑限速抑制多目标并发 SYN 微突发丢包；强 HTTPS 登录页（含密码框）直接采信跳过冗余 HTTP 探测；`ProbeHosts` 主批次排空后追加一轮低并发二次补探（覆盖首轮 SYN 超时丢包与 DNS 不确定的主机）。非标端口扫描带失败 TCP 预检二次复测，并按确定性字典序选取每个 `IP:port` 下的 vhost 列表。
 
 ### 2. 智能资产变动感知（Diff & 告警）
-- 自动追踪新发现资产、上线/下线状态切换、IP/CNAME 变更、网页标题与 DOM 骨架变更、TLS 证书临期预警及悬空 CNAME（接管风险）检测。
-- 支持配置 Webhook 实时推送与每日定时巡检摘要。
+- **首次扫描零告警（含泛解析区汇总）**：首次巡检只建立资产基线，不生成任何资产变动事件（包含 `WILDCARD_ZONE` 汇总事件也在后续巡检才生成）；后续巡检才进行增量 Diff。
+- **强降噪规则**：
+  - 标记「已确认/忽略」的资产不再触发 Diff 事件，也不计入 24h 变动数与变动时间线；
+  - 严格区分 DNS 权威 NXDOMAIN 与超时/网络抖动（后者不误判下线），离线需连续 2 轮确认；
+  - 标题自动归一化动态票据/时间戳并需连续 2 轮一致才告警，DOM 结构变更同样两轮确认；
+  - 过滤 CDN IP 轮换与任何 `127.x` / `198.18-19.x` Fake-IP 引起的 IP_CHANGE（启动时自动清理一次历史 Fake-IP 噪声事件）；小型（≤3 个 A 记录）轮询 DNS 池的零散单 IP 应答自动并入稳定池，不会因两次相邻查询不相交就清空池子触发假 `IP_CHANGE`；
+  - **跨轮防抖动保持**：上一轮为有效业务（`live`/`auth`）的资产，本轮仍通 HTTP 但返回单轮网关噪声页（`proxy_default` 488、`unconfigured` 404、`soft_404`）时，保持上一轮业务指纹与有效在线状态一轮（不刷假变更事件）；若连续第 2 轮仍返回相同噪声页则接受真实状态变化；
+  - **补录型新资产抑制**：只要裸域名在既往扫描中已被观察过（存在于 `seen_hosts` 或历史资产表），后续轮次即使新枚举出它的非标端口也不再重复发 `NEW_ASSET` / `EXPOSURE_RISK` 补录提醒；真正从未见过的新主机名仍正常告警。
+- **空间测绘非标端口保留**：FOFA / Hunter / Quake 返回的 `host:port` 端口信息不再被截断，直接探测入库。
+- **边缘噪声免打扰**：`proxy_default`、WebVPN 外部映射、`unconfigured` 及 WAF 拦截/软 404 之间的状态抖动默认不触发 `NEW_ASSET` / 上下线 / 状态码与标题变动告警；正常业务页与网关默认/软 404 噪声页之间的往复抖动（如 `200 <-> 488` 默认页）同样抑制，而真实的 `200 -> 503` 后端故障或持续变更仍会告警；新出现未授权服务或敏感端口 Banner 服务通过 `EXPOSURE_RISK` 精准提醒。
+- **离线资产生命周期管理**：连续 N 轮无解析（默认 6 轮）自动进入休眠（每 6 轮低频复探一次）；支持一键清理离线非星标资产及自动按天数清理离线资产。
+- **重建基线**：支持一键清空指定目标历史变动、保留星标/备注/测试状态/忽略标记并立即重新建立基线。
+- **Webhook 精细推送**：支持按事件类型订阅、最低严重级别过滤（info/warning/critical），支持飞书 / 钉钉「加签」Secret（HMAC-SHA256 自动签名）。
 
-### 3. 边缘资产区分（行列表视图）
-- 自动识别并按关注度评分归类 6 类边缘资产：**测试与旧系统**、**非标端口**、**业务入口**、**设备与 IoT**、**云托管/存储**、**二级/附属**。
-- 支持按分类下钻、在线过滤、已确认/忽略管理与 HTML 巡检报告 / CSV 台账导出。
+### 2.1 AI 智能分析：按学校写人话总结（不再罗列原始事件）
+- **按学校为单位**：巡检结束后与每日日报都会先把原始事件按授权目标（学校）聚合成一张事实清单（新增多少、哪些下线、几处高危暴露、资产总量），**每个学校单独推一条**，不再把上百条原始事件平铺截断成「其余 N 条请在 Web 看板查看」。
+- **AI 撰写**：配置 OpenAI 兼容接口（`ai_base_url` / `ai_api_key` / `ai_model`，兼容 DeepSeek、Qwen 兼容模式、Kimi、OneAPI 等）后，由大模型把事实清单写成「结论 + 2~4 条要点」的人话简报（强制无 Markdown、无编造、限长），提示词见 `internal/ai/prompt.go`。
+- **无 AI 也能用**：未配置或调用失败时自动降级为规则化汇总（按学校分条 + 计数 + 代表样例 + 处置建议），同样不会退化成原始事件清单。
+- **推送通道**：优先用目标自己的 Webhook，未设置时用「每日日报 Webhook」；支持企微群机器人（markdown 4096 字节硬保护）/ 飞书 / 钉钉（含加签）/ 通用 Webhook；非 http(s) 地址会直接报错，不会发出无效请求。
+- **相关接口**：`POST /api/ai/test`（连通性测试）、`POST /api/digest/send`（按学校推送日报，返回推送份数）。
+
+### 2.2 误报治理：DNS 解析失败 ≠ 资产下线
+- **多解析器交叉核验**：系统解析器（OS Resolver）查询失败（超时 / SERVFAIL / NXDOMAIN）时，不再直接判定域名消失，而是自动向 AliDNS / DNSPod DoH 公共解析器交叉核验；**只有全部可达解析器一致返回 NXDOMAIN** 才认定域名确实不存在；只要有一个解析器给出 A 记录即以公共解析结果为准；解析器之间分歧或全部不可用时标记为「解析不确定」，保留资产上一轮状态，绝不产生离线告警。
+- **批量不可达聚合告警**：同一轮内同时不可达的资产达到 20 个时，逐条离线告警会被折叠为**一条**聚合事件（主机名显示为「(本轮批量不可达)」），提示「疑似权威 DNS / 网络解析异常而非真实下线，请优先核查目标域的 NS 服务器可用性」，避免一次 DNS 抖动刷出上百条假离线。
+- **泛解析区域识别（零删除、不改用户忽略标记）**：除根域 3 点随机探测外，系统还会按「候选子域的父级区域」逐个探测（仅探测候选数 ≥2 的区域，控制额外 DNS 开销）。命中泛解析的名字（例如 WebVPN 网关 `*.tsgvpn2.example.edu.cn` 下的一百多个随机子域）标记为 `wildcard` 状态，**新名字不入库、不产生 NEW_ASSET 告警**；台账中已存在的同名资产**仅被标记 `service_state=wildcard`**（Diff 引擎与前端将其视为非告警噪声折叠展示），**不改动 `ignored` 用户标记，也不删除资产行、IP、标题、星标、备注或任何历史事件**——后续若不再命中泛解析会自动恢复正常分类。区域本身按 `WILDCARD_ZONE`（info）事件每周最多汇总一次。
+- **旧版误判事件一次性清理**：启动时自动清理旧版二进制写入的离线告警（文案为「原状态码 N」）及与之配对（72 小时内、旧版 `HTTP ...` 格式）的恢复事件；新版格式（`https [200]`）的真实事件不受影响。
+
+> 场景示例：某高校目标域 `target-a.edu.cn` 的权威 NS（`192.0.192.8` / `192.0.192.18`）从公网 TCP/UDP 53 直连超时，导致本地解析器间歇性整域解析失败，旧逻辑据此写出大量「资产离线」误报。此外目标域对**部分或新增子域返回内网兜底地址 `10.10.99.145`**（公网不可达的内网泛解析），这属于「解析到内网 IP、公网不可达」而非「域名不存在」：新版保留其解析 IP，仅在连续不可达确认后才判离线，不再把整域的批量解析异常刷成几十上百条假离线。
+
+### 3. 边缘资产精准探查与互斥分类
+- **互斥主分类（11 类 + 常规主页）**：**设备与物联网**、**数据库与中间件**、**运维与 DevOps**、**测试与旧系统**、**VPN 与远程接入**、**关键业务入口**、**非标端口服务**、**云托管与存储**、**业务应用系统**、**二级单位与附属**、**内网映射暴露**（常规主页/学院宣传门户归入「常规业务与主页」）。每个资产只归属一个主分类，其余特征收敛为**风险/特征多标签**（密码框、堆栈泄露、老旧组件、站群异类、通用 Favicon、证书异常、未授权风险等）。
+- **服务状态机（ServiceState）与「有效在线」**：将 HTTP 传输层可达（`online`）与业务有效在线（`effective_online`）分离，细分为 `live`（正常业务）、`auth`（认证保护/401）、`intranet_published`（内网映射受限/483 提示页）、`block`（WAF/裸 403 拦截）、`proxy_default`（Squid/反代默认响应）、`soft_404`（软 404/默认页）、`unconfigured`（非法域名/网关未绑定）、`error`、`banner`（非 Web TCP 服务）、`webvpn_external`（WebVPN 外部映射）、`offline`。总览 KPI 与目标在线率默认使用有效在线，避免把拦截页当存活资产。
+- **共享反代 / 网关基线去噪**：对同一 IP 承载 ≥5 个域名的共享入口，自动使用随机无效 `Host` 头发送基线请求，与基线响应一致的域名标记为 `proxy_default`；识别「非法域名」等网关未绑定页及高扇出共享 CNAME 接入网关。
+- **标题编码与图标指纹增强**：自动识别并转码 GB18030/GBK、Big5、UTF-16、Windows-1252，修复 UTF-8 乱码与 HTML 实体（`&amp;`/`&nbsp;` 双重转义），按 rune 安全截断；Favicon 优先从 HTML `<link rel="icon">` 解析（兼容属性顺序、相对路径、`data:` 内联 base64），拒绝把伪 200 HTML 错误页当图标哈希。
+- **浏览器请求特征与 UA 复测**：默认携带 Chrome UA、`Accept`、`Accept-Language` 请求头；遇到 412/418/429 或疑似 WAF/挑战页（可配置 `enable_ua_recheck`，默认开启）自动以完整浏览器指纹复测一次。
+- **确定性非标端口与非 Web 服务探测**：
+  - 非标端口按「星标 > 在线 > IP 扇出小 > 域名字典序」确定性排序，支持 `port_scan_level`（`standard` 10 端口 / `extended` 20 端口）与 `port_scan_host_limit`（默认 120）；同 `IP:port` 先做一次 TCP 预检去重，开放后再做 HTTP Host 虚拟主机探测与 HTTPS 回退。
+  - 非 Web 只读握手探测（`enable_banner_probe`，**默认关闭**，仅限已获授权目标）：支持 `21(FTP)`、`22(SSH)`、`3306(MySQL)`、`3389(RDP)`、`6379(Redis)` 协议 Banner 提取；发现 Redis `PING` 返回 `+PONG`（未授权可执行命令）标记 `unauth_risk` 并触发 **`EXPOSURE_RISK`（critical）** 事件与 Webhook，MySQL/RDP 等敏感服务暴露产生提示。
+- **站群异类与 WebVPN 外部映射过滤**：自动识别站群中的「异类」框架/应用（标签 `outlier`）；识别 WebVPN 编码的外部互联网网站映射（如 `app-xxx-com-s-111.tsgvpn...`），不计入自有资产总数、有效在线与边缘资产 KPI，不触发新资产刷屏告警和自动截图。
+- **内网映射暴露专题**：识别返回 483「内网资源访问提示 / 请使用 VPN」的内网映射资产，打上 `intranet_exposed` 标签并归入「内网映射暴露」专属分类与独立查询接口（`GET /api/assets/intranet-exposed`）。
+- **人工修正、批量忽略与离线重算**：
+  - 详情抽屉支持人工指定分类（`PUT /api/assets/{id}/classification`），锁定后所有后续巡检与重算均保留人工分类（数据库事务层保证）；
+  - 支持按同标题、同 CNAME、同服务状态、同分类一键批量忽略（`POST /api/assets/batch-ignore`，字段白名单防注入）；
+  - 服务启动时自动一次性离线回填存量资产分类与标题清洗（无需重新扫描即可生效）；设置页可随时点击「离线重算边缘分类」或调用 `POST /api/maintenance/reclassify`。
+- **新增 API**：`GET /api/edge/meta`（分类与服务状态元数据）、`GET /api/assets/intranet-exposed`、`PUT /api/assets/{id}/classification`、`POST /api/assets/batch-ignore`、`POST /api/maintenance/reclassify`。
 
 ### 4. EDU 教育资产中心
 - 内嵌 **31,531 所**院校及教育单位名录（含 **4,521 个**自带官网域名），支持按大学/中学/小学/幼儿园/教育厅局及省份浏览建档。
@@ -49,20 +90,41 @@ go test ./...
 go build -o zorvyn-monitor .
 # Windows: go build -o zorvyn-monitor.exe .
 
-# 4. 启动服务（默认监听 :8088）
-./zorvyn-monitor -addr :8088 -concurrency 24
+# 4. 启动服务（默认仅监听本机回环 127.0.0.1:8088）
+./zorvyn-monitor
+# Windows: .\zorvyn-monitor.exe
+
+# 如需局域网访问：显式监听所有网卡并建议同时开启访问密码
+./zorvyn-monitor -addr :8088 -concurrency 24 -password "你的访问密码"
 ```
 
-访问 `http://127.0.0.1:8088` 即可打开监控控制台。
+默认访问 `http://127.0.0.1:8088` 即可打开监控控制台（前端 Vue / 字体资源均已内嵌，无外网 CDN 依赖）。
 
 ### 启动参数
 
 | 参数 | 默认值 | 说明 |
 | :--- | :--- | :--- |
-| `-addr` | `:8088` | HTTP 监听地址 |
+| `-addr` | `127.0.0.1:8088` | HTTP 监听地址；默认仅本机可访问。显式改为 `:8088` / `0.0.0.0` 等非回环地址且未设 `-password` 时，启动日志会输出醒目安全告警 |
 | `-db` | `zorvyn-monitor.db` | SQLite 数据库文件路径 |
 | `-concurrency` | `8` | 并发探测协程数（建议 `16`~`24`） |
-| `-password` | `""` | 可选 Web Basic Auth 访问密码（公网部署强烈建议开启） |
+| `-password` | `""` | 可选 Web Basic Auth 访问密码（局域网/公网暴露时强烈建议开启） |
+
+### 安全与接口约定（本轮审计加固）
+- **本机跨站写保护（CSRF）**：非 GET/HEAD/OPTIONS 请求若携带跨站 `Origin` 或 `Sec-Fetch-Site: cross-site` 会被 403 拦截，防止本机浏览器访问恶意网页时误改本机 `127.0.0.1` 监控配置；`curl`/脚本不带这两个头不受影响。收到 `SIGINT` / `SIGTERM`（或控制台关闭信号）会优雅关闭 HTTP 并等待在途巡检收尾，不会在半途把未探完的资产误判批量离线。
+- **设置密钥脱敏**：`GET /api/settings` 不再返回明文密钥（`fofa_key`、`hunter_key`、`quake_key`、`ai_api_key`、`digest_webhook_secret` 返回 `""`），同时附带 `<key>_configured: true/false` 标记是否已配置；`PUT /api/settings` 传入 `""` 或占位符 `__ZORVYN_SECRET_KEPT__` 时自动保留原密钥，传新值才轮换。前端输入框在已配置时显示「已配置（留空保持不变）」。
+- **测试接口防密钥外带**：`POST /api/fofa/test`、`POST /api/ai/test` 使用已保存 Key 时，要求请求携带的 `base_url` / `ai_base_url` 与已保存接口同源（协议+主机+端口一致），否则返回 400，杜绝把已保存 Key 发往第三方地址。
+- **目标根域名校验**：`POST /api/targets` 及存储层 `CreateTarget` 只接受纯域名（如 `example.edu.cn`），拒绝 URL 协议头、端口、路径、IP 地址与非法字符；更新目标时保持原根域名不可被误改。
+- **巡检并发去重与生命周期**：同一目标同时只允许一轮巡检，重复触发 `POST /api/targets/{id}/scan` 返回 **409**（目标不存在返回 404）。每个目标巡检使用独立的 Collector 配置副本，互不污染配置。
+- **视觉快照安全**：截图前校验目标 URL（仅允许 http/https，禁止回环 `127.x`/`localhost` 与链路本地云元数据 `169.254.169.254`；授权内网段仍可截图）；启用 Chromium 沙箱（移除 `--no-sandbox`）；截图文件名追加哈希后缀避免特殊字符碰撞。
+- **Webhook 官方加签与重试**：飞书按官方规范在请求 **JSON body** 中携带 `timestamp` 与 `sign`（HMAC-SHA256 key 为 `timestamp + "\n" + secret`、空消息签名后 base64）；钉钉将 `timestamp` 与 `sign` 放入 URL query（HMAC key 为 secret，base64 后 URL 编码）。渠道按 URL 主机名识别（`feishu.cn`/`larksuite.com`/`oapi.dingtalk.com`），带密推送遇网络错误、HTTP 429 或 5xx 自动重试一次（每次重算签名）。
+- **事件服务端检索与分页**：`GET /api/events?paged=1` 支持 `page_size`、`offset`、`target_id`、`event_type`、`severity`、`q`（转义 `%`/`_` 字面匹配）并返回 `{"events": [...], "total": N}`；不带 `paged=1` 时保持返回 JSON 数组，另支持 `before_id` 游标翻页。
+- **时间语义与清理准确性**：所有时间列统一以规范 UTC 格式存储（首次启动自动无损归一化历史 `+0800 CST m=...` 混合格式，避免 8 小时时区错位）。`last_seen_at` 严格表示「最后一次实际探活在线时间」（探测失败但 DNS 仍解析成功不会刷新它），「清理离线资产」按 `last_seen_at` 阈值清理，且永不删除星标、已忽略及 `wildcard` 泛解析占位资产。
+- **分类与 KPI 口径统一**：资产分类在入库时持久化完成（读取接口不再每次全量重算）；`online=0` 的离线资产即使残留上次 `status_code=200` 也保持 `service_state='offline'` 且 `effective_online=0`；`wildcard` 资产 `effective_online=0`；「取消忽略」按真实在线与服务状态恢复 `effective_online`；总览 KPI 与目标汇总在线数统一使用 `effective_online`（SQL `GROUP BY` 聚合）。
+
+### 目录结构补充
+- `web/index.html` 为页面结构模板，`web/app.js` 为独立提取的 Vue 应用逻辑，`web/vendor/` 与 `web/fonts/` 为本地内嵌静态依赖。
+- `internal/store/` 拆分为 `store.go`（资产读写与扫描入库）、`store_migrate.go`、`store_config.go`、`store_events.go`、`store_stats.go`、`store_classify.go`、`timeconv.go`。
+- 历史数据库备份与旧二进制归档在本地 `backups/` 目录（已被 `.gitignore` 忽略，不入库、不随意删除）。
 
 ---
 
@@ -72,7 +134,8 @@ go build -o zorvyn-monitor .
 zorvyn-monitor/
 ├── main.go                 # 入口、内嵌前端资源、Basic Auth 中间件
 ├── internal/
-│   ├── api/                # REST API 路由与处理器
+│   ├── ai/                  # AI 客户端、按学校聚合的事实清单与人话总结（含规则化降级）
+│   ├── api/                # REST API 路由与处理器（server.go + handlers_targets/assets/settings.go）
 │   ├── collector/          # 被动/主动发现、DoH Fake-IP 穿透、指纹识别、视觉快照
 │   ├── diff/               # 资产变动智能 Diff 引擎
 │   ├── edu/                # 31,531 所 EDU 学校库、域名识别与首页标题核验
@@ -80,9 +143,12 @@ zorvyn-monitor/
 │   ├── notifier/           # Webhook 与每日摘要通知
 │   ├── plugin/             # 被动源与空间测绘插件管理
 │   ├── scheduler/          # 定时巡检与并发任务调度
-│   └── store/              # 纯 Go SQLite 持久化层
+│   └── store/              # 纯 Go SQLite 持久化层（按迁移/配置/事件/统计/分类拆文件）
 └── web/
-    └── index.html          # Vue 3 + Tailwind 单页监控控制台
+    ├── index.html          # Vue 3 + Tailwind 页面模板
+    ├── app.js              # 前端交互逻辑（服务端事件检索分页）
+    ├── vendor/             # 本地内嵌前端库（无 CDN 依赖）
+    └── fonts/              # 本地内嵌字体
 ```
 
 ---

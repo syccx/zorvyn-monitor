@@ -2,8 +2,12 @@ package collector
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"image/png"
+	"net"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -11,8 +15,53 @@ import (
 	"time"
 )
 
+// Global semaphore limits concurrent headless browsers to avoid resource exhaustion.
+var screenshotSem = make(chan struct{}, 3)
+
+// ValidateScreenshotTarget rejects non-http(s) URLs and hosts resolving to loopback,
+// link-local (cloud metadata 169.254.169.254), or unspecified addresses. Private LAN
+// ranges (10/8, 172.16/12, 192.168/16) remain allowed for authorized intranet mapping checks.
+func ValidateScreenshotTarget(ctx context.Context, rawURL string) error {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
+		return fmt.Errorf("截图目标仅支持有效的 http/https 地址")
+	}
+	host := u.Hostname()
+	if strings.EqualFold(host, "localhost") {
+		return fmt.Errorf("不允许对本机回环地址截图")
+	}
+	lookupCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	ips, err := net.DefaultResolver.LookupIPAddr(lookupCtx, host)
+	if err != nil || len(ips) == 0 {
+		return fmt.Errorf("无法解析截图目标 IP: %s", host)
+	}
+	for _, ip := range ips {
+		ipObj := ip.IP
+		if ipObj.IsLoopback() || ipObj.IsLinkLocalUnicast() || ipObj.IsLinkLocalMulticast() || ipObj.IsUnspecified() || ipObj.IsInterfaceLocalMulticast() {
+			return fmt.Errorf("出于安全考虑禁止对本机回环/链路本地(云元数据)地址截图: %s (%s)", host, ipObj.String())
+		}
+	}
+	return nil
+}
+
+func screenshotFileName(host string) string {
+	safe := strings.NewReplacer(":", "_", "/", "_", "\\", "_", "*", "_", "?", "_", "\"", "_", "<", "_", ">", "_", "|", "_").Replace(host)
+	sum := sha256.Sum256([]byte(strings.ToLower(strings.TrimSpace(host))))
+	return safe + "_" + hex.EncodeToString(sum[:4]) + ".png"
+}
+
 // CaptureScreenshot uses locally installed Edge or Chrome in an isolated headless profile to capture a PNG snapshot.
 func CaptureScreenshot(ctx context.Context, targetURL string, outDir string, host string) (string, error) {
+	if err := ValidateScreenshotTarget(ctx, targetURL); err != nil {
+		return "", err
+	}
+	select {
+	case screenshotSem <- struct{}{}:
+		defer func() { <-screenshotSem }()
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
 	browser := findBrowser()
 	if browser == "" {
 		return "", fmt.Errorf("未在本机找到 Edge/Chrome 浏览器")
@@ -20,7 +69,7 @@ func CaptureScreenshot(ctx context.Context, targetURL string, outDir string, hos
 	if err := os.MkdirAll(outDir, 0o755); err != nil {
 		return "", err
 	}
-	safeName := strings.NewReplacer(":", "_", "/", "_", "\\", "_").Replace(host) + ".png"
+	safeName := screenshotFileName(host)
 	absOut, err := filepath.Abs(filepath.Join(outDir, safeName))
 	if err != nil {
 		return "", err
@@ -36,15 +85,15 @@ func CaptureScreenshot(ctx context.Context, targetURL string, outDir string, hos
 
 	runCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
+	// Keep Chromium's sandbox enabled (do NOT pass --no-sandbox) when rendering untrusted
+	// target pages; isolated user-data-dir + no first run keeps it non-interactive.
 	cmd := exec.CommandContext(runCtx, browser,
 		"--headless=new",
-		"--no-sandbox",
 		"--disable-dev-shm-usage",
 		"--disable-gpu",
 		"--no-first-run",
 		"--no-default-browser-check",
 		"--ignore-certificate-errors",
-		"--allow-running-insecure-content",
 		"--hide-scrollbars",
 		"--disable-blink-features=AutomationControlled",
 		"--run-all-compositor-stages-before-draw",
@@ -68,7 +117,8 @@ func CaptureScreenshot(ctx context.Context, targetURL string, outDir string, hos
 	return "/screenshots/" + safeName, nil
 }
 
-// isBlankPNG samples pixels across the image to detect 100% solid-color (e.g. pure white/black) blank captures.
+// isBlankPNG builds a quantized color histogram across a fine pixel grid to detect solid-color
+// (e.g. pure white/black) blank captures without missing small logos or text.
 func isBlankPNG(path string) bool {
 	f, err := os.Open(path)
 	if err != nil {
@@ -84,15 +134,33 @@ func isBlankPNG(path string) bool {
 	if w < 10 || h < 10 {
 		return true
 	}
-	r0, g0, b0, a0 := img.At(b.Min.X+w/2, b.Min.Y+h/2).RGBA()
-	stepX := max(1, w/24)
-	stepY := max(1, h/16)
-	for y := b.Min.Y + 4; y < b.Max.Y-4; y += stepY {
-		for x := b.Min.X + 4; x < b.Max.X-4; x += stepX {
+	hist := make(map[uint32]int, 64)
+	stepX := max(1, w/120)
+	stepY := max(1, h/80)
+	samples := 0
+	for y := b.Min.Y + 2; y < b.Max.Y-2; y += stepY {
+		for x := b.Min.X + 2; x < b.Max.X-2; x += stepX {
 			r, g, bl, a := img.At(x, y).RGBA()
-			if r != r0 || g != g0 || bl != b0 || a != a0 {
-				return false
+			// Quantize 16-bit channels to 6 bits to tolerate anti-aliasing/compression noise
+			key := uint32(r>>10)<<12 | uint32(g>>10)<<6 | uint32(bl>>10) | (uint32(a>>15) << 18)
+			hist[key]++
+			samples++
+		}
+	}
+	if len(hist) <= 1 {
+		return true
+	}
+	// Even if there is slight gradient noise, require at least one meaningful color cluster >= 0.2% pixels
+	// or >= 3 distinct color buckets; otherwise near-blank.
+	if len(hist) >= 3 {
+		topTwo := 0
+		for _, c := range hist {
+			if c > topTwo {
+				topTwo = c
 			}
+		}
+		if float64(topTwo)/float64(max(1, samples)) < 0.995 {
+			return false
 		}
 	}
 	return true

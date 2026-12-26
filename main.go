@@ -7,10 +7,13 @@ import (
 	"flag"
 	"io/fs"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
+	"time"
 
 	"zorvyn-monitor/internal/api"
 	"zorvyn-monitor/internal/collector"
@@ -23,11 +26,17 @@ import (
 var embeddedWeb embed.FS
 
 func main() {
-	addr := flag.String("addr", ":8088", "HTTP listen address")
+	addr := flag.String("addr", "127.0.0.1:8088", "HTTP listen address (默认仅监听本机回环 127.0.0.1；如需局域网访问请显式指定 -addr :8088 并配置 -password)")
 	dbPath := flag.String("db", "zorvyn-monitor.db", "SQLite database file path")
 	concurrency := flag.Int("concurrency", 8, "Max concurrent polite HTTP/DNS probes")
 	password := flag.String("password", "", "Optional Basic Auth password for public VPS deployment")
 	flag.Parse()
+
+	// Register classifiers before any startup backfill / store operation so persisted
+	// classification is always up to date (api.NewServer also sets these idempotently).
+	store.SetEdgeClassifier(collector.ClassifyEdgeAsset)
+	store.SetEdgeBatchClassifier(collector.ClassifyEdgeAssets)
+	store.SetTitleSanitizer(collector.CleanStoredTitle)
 
 	st, err := store.New(*dbPath)
 	if err != nil {
@@ -40,7 +49,21 @@ func main() {
 		log.Printf("已加载自定义学校名单: %d 所 (新增 %d 所，学校库总计 %d 所)", len(customSchools), added, edu.TotalCount())
 	}
 	if purged, err := st.CleanupFakeIPAssets(); err == nil && purged > 0 {
-		log.Printf("已自动清理 %d 条 TUN Fake-IP 离线幽灵资产", purged)
+		log.Printf("已自动清理 %d 条 TUN Fake-IP 幽灵资产", purged)
+	}
+	// One-time purge of historical Fake-IP IP_CHANGE noise events.
+	if st.GetSetting("noise_cleanup_v1_done") != "1" {
+		evDel, assetDel := st.CleanupHistoricalNoise()
+		_ = st.SetSetting("noise_cleanup_v1_done", "1")
+		log.Printf("历史噪声清理完成：删除 %d 条 Fake-IP 变动事件、%d 条残留幽灵资产", evDel, assetDel)
+	}
+	// One-time purge of the offline alerts written by the old binary, which
+	// treated any DNS resolution failure as a genuine shutdown.
+	if st.GetSetting("legacy_offline_purge_v1_done") != "1" {
+		if n, err := st.PurgeLegacyOfflineEvents(); err == nil {
+			_ = st.SetSetting("legacy_offline_purge_v1_done", "1")
+			log.Printf("已清理 %d 条旧版误判的资产离线/恢复事件（DNS 解析失败曾被误判为真实下线）", n)
+		}
 	}
 
 	col := collector.New(*concurrency)
@@ -48,34 +71,121 @@ func main() {
 
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
-	sched.Start(ctx)
 
 	webFS, err := fs.Sub(embeddedWeb, "web")
 	if err != nil {
 		log.Fatalf("embed web fs failed: %v", err)
 	}
 
+	// Register store classifiers & run one-time backfills BEFORE starting the scheduler
+	// so the first scan never writes partially classified batches.
 	srv := api.NewServer(st, sched, webFS)
+	// One-time offline backfill: re-classify existing stored assets with new edge precision rules (no network requests)
+	if st.GetSetting("edge_precision_v3_done") != "1" {
+		if n, err := st.ReclassifyAll(); err == nil {
+			_ = st.SetSetting("edge_precision_v3_done", "1")
+			log.Printf("边缘精准分类离线回填完成：已重算 %d 条存量资产的服务状态与分类", n)
+		} else {
+			log.Printf("边缘精准分类离线回填失败: %v", err)
+		}
+	}
+	// Clean historical invalid-UTF-8 / entity-corrupted titles in place
+	if st.GetSetting("title_sanitize_v1_done") != "1" {
+		if n, err := st.SanitizeStoredTitles(collector.CleanStoredTitle); err == nil && n > 0 {
+			log.Printf("已清洗 %d 条历史乱码/实体未转义标题", n)
+		}
+		_ = st.SetSetting("title_sanitize_v1_done", "1")
+	}
+	// One-time offline backfill for discovery & wildcard-baseline precision v4 (classifies 488/squid/baseline as proxy_default etc.)
+	if st.GetSetting("edge_precision_v4_done") != "1" {
+		if n, err := st.ReclassifyAll(); err == nil {
+			_ = st.SetSetting("edge_precision_v4_done", "1")
+			log.Printf("资产精准分类 v4 离线回填完成：已重算 %d 条存量资产", n)
+		}
+	}
+	// One-time cleanup of legacy orphan assets (target_id not in targets, e.g. target_id=0 rows) and domain-parking mirror placeholders.
+	if st.GetSetting("discovery_noise_v1_done") != "1" {
+		orphanDel, _ := st.CleanupOrphanAssets()
+		parkDel, _ := st.CleanupDomainParkingAssets()
+		_ = st.SetSetting("discovery_noise_v1_done", "1")
+		if orphanDel > 0 || parkDel > 0 {
+			log.Printf("资产噪声一次性清理完成：清理孤儿资产 %d 条、域名停放镜像占位资产 %d 条", orphanDel, parkDel)
+		}
+	}
+	// Start scheduler AFTER store callbacks and startup backfills are ready.
+	sched.Start(ctx)
+
 	handler := srv.Handler()
 	if *password != "" {
 		handler = basicAuthMiddleware(*password, handler)
 		log.Println("已启用 Web Basic Auth 访问保护 (用户名任意，密码为 -password 参数)")
 	}
+	if isNonLoopbackListen(*addr) {
+		if *password == "" {
+			log.Println("⚠️  安全警告：当前监听非本机回环地址且未设置 -password！局域网内任何人均可查看/修改设置与触发扫描，建议立即加 -password 或改回 127.0.0.1:8088")
+		} else {
+			log.Println("提示：监听非回环地址，已通过 Basic Auth 保护；跨公网访问请额外置于 HTTPS 反向代理之后")
+		}
+	}
 	httpSrv := &http.Server{
-		Addr:    *addr,
-		Handler: handler,
+		Addr:              *addr,
+		Handler:           handler,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       60 * time.Second,
+		WriteTimeout:      120 * time.Second,
+		IdleTimeout:       120 * time.Second,
 	}
 
+	shutdownDone := make(chan struct{})
 	go func() {
 		<-ctx.Done()
-		log.Println("shutting down Zorvyn 监控助手...")
-		_ = httpSrv.Close()
+		log.Println("shutting down Zorvyn 监控助手（停止接收新请求并取消在途巡检）...")
+		// Signal scans to stop early via ctx cancellation, drain HTTP connections, then
+		// give in-flight batches a bounded grace window to commit before closing SQLite.
+		shCtx, shCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		_ = httpSrv.Shutdown(shCtx)
+		shCancel()
+		sched.Shutdown(20 * time.Second)
+		close(shutdownDone)
 	}()
 
-	log.Printf("Zorvyn 监控助手已启动: http://127.0.0.1%s (DB: %s)", *addr, *dbPath)
+	defer func() {
+		cancel()
+		select {
+		case <-shutdownDone:
+		case <-time.After(25 * time.Second):
+		}
+	}()
+
+	displayHost, displayPort, err := net.SplitHostPort(*addr)
+	if err != nil {
+		displayHost, displayPort = *addr, "8088"
+	}
+	if displayHost == "" || displayHost == "0.0.0.0" || displayHost == "::" {
+		displayHost = "127.0.0.1"
+	}
+	log.Printf("Zorvyn 监控助手已启动: http://%s (DB: %s)", net.JoinHostPort(displayHost, displayPort), *dbPath)
 	if err := httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		log.Fatalf("server error: %v", err)
 	}
+}
+
+func isNonLoopbackListen(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return true
+	}
+	host = strings.TrimSpace(host)
+	if host == "" || host == "0.0.0.0" || host == "::" || strings.EqualFold(host, "[::]") {
+		return true
+	}
+	if strings.EqualFold(host, "localhost") {
+		return false
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		return !ip.IsLoopback()
+	}
+	return true
 }
 
 func basicAuthMiddleware(password string, next http.Handler) http.Handler {

@@ -8,20 +8,157 @@ import (
 	"fmt"
 	"io"
 	"math/bits"
+	"net"
 	"net/http"
+	"net/url"
+	"regexp"
+	"strings"
 	"time"
 )
 
-// FetchFaviconHash fetches /favicon.ico and computes the Shodan/FOFA/httpx-compatible MMH3 hash.
-func (c *Collector) FetchFaviconHash(ctx context.Context, scheme, host string) string {
+var (
+	linkTagRe  = regexp.MustCompile(`(?is)<link\b[^>]*>`)
+	hrefAttrRe = regexp.MustCompile(`(?is)\bhref\s*=\s*("([^"]*)"|'([^']*)'|([^\s"'=<>` + "`" + `]+))`)
+	relAttrRe  = regexp.MustCompile(`(?is)\brel\s*=\s*("([^"]*)"|'([^']*)'|([^\s"'=<>` + "`" + `]+))`)
+)
+
+func extractAttr(tag, name string) string {
+	var re *regexp.Regexp
+	switch strings.ToLower(name) {
+	case "href":
+		re = hrefAttrRe
+	case "rel":
+		re = relAttrRe
+	default:
+		re = regexp.MustCompile(`(?is)\b` + regexp.QuoteMeta(name) + `\s*=\s*("([^"]*)"|'([^']*)'|([^\s"'=<>` + "`" + `]+))`)
+	}
+	m := re.FindStringSubmatch(tag)
+	if len(m) == 0 {
+		return ""
+	}
+	s := m[1]
+	s = strings.TrimPrefix(s, `"`)
+	s = strings.TrimSuffix(s, `"`)
+	s = strings.TrimPrefix(s, `'`)
+	s = strings.TrimSuffix(s, `'`)
+	return s
+}
+
+// extractIconHref finds the best favicon href from HTML <link> tags (attribute order independent).
+func extractIconHref(htmlBody string) string {
+	if htmlBody == "" {
+		return ""
+	}
+	type cand struct {
+		href  string
+		score int
+	}
+	var best cand
+	for _, tag := range linkTagRe.FindAllString(htmlBody, 40) {
+		rel := strings.ToLower(extractAttr(tag, "rel"))
+		href := strings.TrimSpace(extractAttr(tag, "href"))
+		if href == "" || !strings.Contains(rel, "icon") {
+			continue
+		}
+		if strings.Contains(rel, "mask-icon") {
+			continue
+		}
+		score := 10
+		if strings.Contains(rel, "apple-touch-icon") {
+			score = 3
+		} else if rel == "icon" || rel == "shortcut icon" || strings.HasSuffix(rel, " shortcut icon") {
+			score = 20
+		}
+		if strings.HasPrefix(strings.ToLower(href), "data:image/") {
+			score += 5 // inline icons never 404
+		}
+		if score > best.score || best.href == "" {
+			best = cand{href: href, score: score}
+		}
+	}
+	return best.href
+}
+
+func isValidIconPayload(ct string, data []byte) bool {
+	if len(data) == 0 || len(data) > 256*1024 {
+		return false
+	}
+	lct := strings.ToLower(ct)
+	if strings.Contains(lct, "text/html") || strings.Contains(lct, "application/json") || strings.Contains(lct, "text/plain") {
+		return false
+	}
+	trim := bytes.TrimSpace(data)
+	if len(trim) == 0 {
+		return false
+	}
+	if trim[0] == '<' {
+		low := strings.ToLower(string(trim[:minInt(len(trim), 64)]))
+		if strings.HasPrefix(low, "<!doctype") || strings.HasPrefix(low, "<html") || strings.HasPrefix(low, "<head") || strings.HasPrefix(low, "<?xml") || strings.HasPrefix(low, "<svg") {
+			// <svg> can be a legitimate vector favicon if served as image/svg+xml
+			if strings.HasPrefix(low, "<svg") && strings.Contains(lct, "svg") {
+				return true
+			}
+			return false
+		}
+	}
+	return true
+}
+
+func decodeDataURI(raw string) []byte {
+	idx := strings.Index(raw, ";base64,")
+	if idx < 0 || !strings.HasPrefix(strings.ToLower(raw[:idx]), "data:image/") {
+		return nil
+	}
+	b64 := strings.TrimSpace(raw[idx+8:])
+	data, err := base64.StdEncoding.DecodeString(b64)
+	if err != nil {
+		data, err = base64.RawStdEncoding.DecodeString(strings.TrimRight(b64, "="))
+	}
+	if err != nil || len(data) == 0 || len(data) > 256*1024 {
+		return nil
+	}
+	return data
+}
+
+func (c *Collector) fetchIconURL(ctx context.Context, iconURL string) string {
+	if iconURL == "" || !strings.HasPrefix(iconURL, "http://") && !strings.HasPrefix(iconURL, "https://") {
+		return ""
+	}
+	// Govern per-destination IP and do not follow cross-host redirects on icon fetches:
+	// parking/default pages frequently redirect /favicon.ico to external trackers or
+	// loops, multiplying unpinned outbound requests under load.
+	relIP := ""
+	u, err := url.Parse(iconURL)
+	if err == nil {
+		if net.ParseIP(u.Hostname()) != nil {
+			relIP = u.Hostname()
+		} else if pin, ok := pinFromContext(ctx); ok && len(pin.ips) > 0 {
+			relIP = pin.ips[0]
+		}
+	}
+	release := acquireIPSlot(ctx, relIP)
+	defer release()
+	if ctx.Err() != nil {
+		return ""
+	}
 	reqCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, scheme+"://"+host+"/favicon.ico", nil)
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, iconURL, nil)
 	if err != nil {
 		return ""
 	}
-	req.Header.Set("User-Agent", "Zorvyn-Monitor/4.3")
-	resp, err := c.httpClient.Do(req)
+	setBrowserHeaders(req, false)
+	noFollow := &http.Client{
+		Transport: c.httpClient.Transport,
+		Timeout:   4 * time.Second,
+		CheckRedirect: func(r *http.Request, via []*http.Request) error {
+			if len(via) < 2 && r.URL.Host == via[0].URL.Host {
+				return nil
+			}
+			return http.ErrUseLastResponse
+		},
+	}
+	resp, err := noFollow.Do(req)
 	if err != nil {
 		return ""
 	}
@@ -30,10 +167,36 @@ func (c *Collector) FetchFaviconHash(ctx context.Context, scheme, host string) s
 		return ""
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 256*1024))
-	if err != nil || len(data) == 0 {
+	if err != nil || !isValidIconPayload(resp.Header.Get("Content-Type"), data) {
 		return ""
 	}
 	return mmh3Favicon(data)
+}
+
+// FetchFaviconFromHTML discovers favicons via HTML <link rel="icon"> (or inline data: URI)
+// before falling back to /favicon.ico. baseURL should be the full URL of the page.
+func (c *Collector) FetchFaviconFromHTML(ctx context.Context, scheme, host, baseURL, htmlBody string) string {
+	href := extractIconHref(htmlBody)
+	if href != "" {
+		if strings.HasPrefix(strings.ToLower(href), "data:") {
+			if data := decodeDataURI(href); data != nil && isValidIconPayload("image/x-icon", data) {
+				return mmh3Favicon(data)
+			}
+		} else if iconURL := resolveRef(baseURL, href); iconURL != "" {
+			if h := c.fetchIconURL(ctx, iconURL); h != "" {
+				return h
+			}
+		}
+	}
+	return c.FetchFaviconHash(ctx, scheme, host)
+}
+
+// FetchFaviconHash fetches /favicon.ico and computes the Shodan/FOFA/httpx-compatible MMH3 hash.
+func (c *Collector) FetchFaviconHash(ctx context.Context, scheme, host string) string {
+	if h := c.fetchIconURL(ctx, scheme+"://"+host+"/favicon.ico"); h != "" {
+		return h
+	}
+	return ""
 }
 
 // stdBase64 mirrors httpx/common/hashes/hashes.go (76-char RFC2045 line wrap + trailing newline).
@@ -96,4 +259,11 @@ func murmur3Sum32(data []byte, seed uint32) uint32 {
 	h1 *= 0xc2b2ae35
 	h1 ^= h1 >> 16
 	return h1
+}
+
+func minInt(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
 }

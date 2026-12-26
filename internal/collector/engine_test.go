@@ -14,7 +14,7 @@ func TestIsCDNMatch(t *testing.T) {
 	if !IsCDNMatch("", []string{"104.16.10.5"}) {
 		t.Error("expected Cloudflare CIDR IP to be detected as CDN")
 	}
-	if IsCDNMatch("web.internal.edu.cn", []string{"222.247.37.32"}) {
+	if IsCDNMatch("web.internal.edu.cn", []string{"192.0.2.132"}) {
 		t.Error("expected normal university IP/CNAME not to be detected as CDN")
 	}
 }
@@ -40,11 +40,11 @@ func TestClassifyEdgeAsset(t *testing.T) {
 
 	// Anti-false-positive regression tests
 	falsePositives := []string{
-		"board.example.edu.cn",   // contains "oa"
-		"proxy.example.edu.cn",   // contains "xy"
-		"press.example.edu.cn",   // contains "pre"
-		"three.example.edu.cn",   // contains "hr"
-		"global.example.edu.cn",  // contains "oa"
+		"board.example.edu.cn",  // contains "oa"
+		"proxy.example.edu.cn",  // contains "xy"
+		"press.example.edu.cn",  // contains "pre"
+		"three.example.edu.cn",  // contains "hr"
+		"global.example.edu.cn", // contains "oa"
 	}
 	for _, h := range falsePositives {
 		fp := &model.Asset{Host: h, Online: true, StatusCode: 200, Title: "Official Page"}
@@ -64,7 +64,7 @@ func TestMMH3FaviconDeterministic(t *testing.T) {
 }
 
 func TestDecodeHTMLToUTF8_GBK(t *testing.T) {
-	want := "<title>湖南农业大学财务处</title>"
+	want := "<title>示例大学财务处</title>"
 	gbkBytes, err := simplifiedchinese.GBK.NewEncoder().Bytes([]byte(want))
 	if err != nil {
 		t.Fatalf("encode gbk failed: %v", err)
@@ -72,5 +72,16 @@ func TestDecodeHTMLToUTF8_GBK(t *testing.T) {
 	got := decodeHTMLToUTF8("text/html; charset=gbk", gbkBytes)
 	if got != want {
 		t.Errorf("expected %q, got %q", want, got)
+	}
+}
+
+func TestExtractSubTokensPublicSuffixes(t *testing.T) {
+	toks := extractSubTokens("test.ac.cn")
+	if len(toks) != 0 {
+		t.Errorf("expected test.ac.cn root labels stripped, got %v", toks)
+	}
+	toks = extractSubTokens("vpn.test.co.uk")
+	if len(toks) != 1 || toks[0] != "vpn" {
+		t.Errorf("expected only [vpn] token for vpn.test.co.uk, got %v", toks)
 	}
 }
