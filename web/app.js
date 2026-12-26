@@ -109,6 +109,7 @@ createApp({
     const edgeView = ref('table');
     const edgeOnlineOnly = ref(initParams.get('eonline') !== '0');
     const edgeHideIgnored = ref(true);
+    const edgeOnlyIgnored = ref(false);
     const edgeStarOnly = ref(false);
     const edgeSortBy = ref('score');
     const edgeSortDesc = ref(true);
@@ -332,10 +333,10 @@ createApp({
       return t ? (t.events_24h || 0) : 0;
     });
 
-    // Edge assets (respects hideIgnored toggle, not online-only so counts stay honest)
+    // Edge assets (respects ignore-view mode, not online-only so counts stay honest)
     const edgeAssets = computed(() => {
       return scopedAssets.value
-        .filter(a => a.asset_tier === 'edge' && (!edgeHideIgnored.value || !a.ignored))
+        .filter(a => a.asset_tier === 'edge' && (edgeOnlyIgnored.value ? a.ignored : (!edgeHideIgnored.value || !a.ignored)))
         .slice()
         .sort((a, b) => {
           const ea = isEffectiveOnline(a) ? 1 : 0, eb = isEffectiveOnline(b) ? 1 : 0;
@@ -343,6 +344,10 @@ createApp({
           return (b.edge_score || 0) - (a.edge_score || 0);
         });
     });
+
+    const ignoredEdgeCount = computed(() =>
+      scopedAssets.value.filter(a => a.asset_tier === 'edge' && a.ignored).length
+    );
 
     const overviewTopEdge = computed(() =>
       scopedAssets.value
@@ -383,7 +388,7 @@ createApp({
         if (edgeCatFilter.value !== 'all' && a.edge_category !== edgeCatFilter.value) return false;
         if (edgeOnlineOnly.value && edgeCatFilter.value !== '内网映射暴露' && edgeStateFilter.value === 'all' && !isEffectiveOnline(a)) return false;
         if (edgeStateFilter.value !== 'all' && a.service_state !== edgeStateFilter.value) return false;
-        if (edgeHideIgnored.value && a.ignored) return false;
+        if (edgeOnlyIgnored.value ? !a.ignored : (edgeHideIgnored.value && a.ignored)) return false;
         if (edgeStarOnly.value && !a.starred) return false;
         if (edgeTestFilter.value === 'untested' && a.test_status) return false;
         if (edgeTestFilter.value !== 'all' && edgeTestFilter.value !== 'untested' && a.test_status !== edgeTestFilter.value) return false;
@@ -823,6 +828,8 @@ createApp({
       if (kind === 'edge') {
         edgeCatFilter.value = 'all';
         edgeOnlineOnly.value = false;
+        edgeOnlyIgnored.value = false;
+        edgeHideIgnored.value = true;
         switchTab('edge');
         return;
       }
@@ -1505,6 +1512,28 @@ createApp({
       } catch (e) {
         showToast('忽略状态更新失败：' + e.message, true);
       }
+    }
+
+    function onEdgeHideIgnoredChange(ev) {
+      const checked = !!(ev && ev.target && ev.target.checked);
+      edgeHideIgnored.value = checked;
+      if (checked && edgeOnlyIgnored.value) edgeOnlyIgnored.value = false;
+      edgePage.value = 1;
+      selectedAssetIds.value = [];
+    }
+
+    function onEdgeOnlyIgnoredChange(ev) {
+      const checked = !!(ev && ev.target && ev.target.checked);
+      edgeOnlyIgnored.value = checked;
+      if (checked) {
+        edgeHideIgnored.value = false;
+        // When inspecting ignored items, include offline ones too so none are hidden unexpectedly.
+        edgeOnlineOnly.value = false;
+      } else {
+        edgeHideIgnored.value = true;
+      }
+      edgePage.value = 1;
+      selectedAssetIds.value = [];
     }
 
     async function saveNotes(asset) {
@@ -2351,6 +2380,7 @@ ${recentEvs.length ? recentEvs.map(ev => `<tr><td class="mono">${esc(formatShort
       ipGroups, techGroups, groupSearch, groupPage, groupTotalPages, activeGroups, pagedGroups, groupExpandLimit,
       toggleGroupExpand, filterByGroup, openAssetByHost,
       edgeAssets, edgeCatFilter, edgeSearch, edgeTestFilter, edgeStateFilter, edgePage, edgeView, edgeOnlineOnly, edgeHideIgnored,
+      edgeOnlyIgnored, ignoredEdgeCount, onEdgeHideIgnoredChange, onEdgeOnlyIgnoredChange,
       edgeStarOnly, edgeSortBy, edgePageSize, edgeTotalPages, edgeCategories, filteredEdgeAssets, pagedEdgeAssets,
       toggleEdgeSort, edgeSortIndicator,
       manualCatDraft, savingManualCat, reclassifying, saveManualCategory, ignoreSimilar, reclassifyAssets,

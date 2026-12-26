@@ -913,8 +913,14 @@
               </label>
               <label :class="edgeHideIgnored ? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-200' : 'bg-black/40 border-white/[0.08] text-zinc-400'"
                 class="chk-pill cursor-pointer rounded-lg border transition select-none">
-                <input type="checkbox" v-model="edgeHideIgnored" @change="edgePage = 1" class="cursor-pointer" />
+                <input type="checkbox" :checked="edgeHideIgnored" @change="onEdgeHideIgnoredChange" class="cursor-pointer" />
                 <span>隐藏已忽略</span>
+              </label>
+              <label :class="edgeOnlyIgnored ? 'bg-amber-500/15 border-amber-500/40 text-amber-200' : 'bg-black/40 border-white/[0.08] text-zinc-400'"
+                class="chk-pill cursor-pointer rounded-lg border transition select-none"
+                title="只显示已忽略/已确认的边缘资产（含离线），可直接在此视图点「恢复」或批量「恢复告警」；取消勾选回到默认视图">
+                <input type="checkbox" :checked="edgeOnlyIgnored" @change="onEdgeOnlyIgnoredChange" class="cursor-pointer" />
+                <span>仅看已忽略({{ ignoredEdgeCount }})</span>
               </label>
               <label :class="edgeStarOnly ? 'bg-amber-500/15 border-amber-500/35 text-amber-200' : 'bg-black/40 border-white/[0.08] text-zinc-400'"
                 class="chk-pill cursor-pointer rounded-lg border transition select-none">
@@ -943,7 +949,7 @@
               <button @click="batchSetStar(true)" :disabled="batchWorking" class="px-2.5 py-1.5 text-xs rounded-lg bg-amber-500/10 hover:bg-amber-500/20 text-amber-200 border border-amber-500/25 cursor-pointer disabled:opacity-50">★ 加星</button>
               <button @click="batchSetStar(false)" :disabled="batchWorking" class="px-2.5 py-1.5 text-xs rounded-lg bg-white/[0.04] hover:bg-white/[0.08] text-zinc-300 border border-white/[0.08] cursor-pointer disabled:opacity-50">取消星标</button>
               <button @click="batchSetIgnore(true)" :disabled="batchWorking" class="px-2.5 py-1.5 text-xs rounded-lg bg-white/[0.04] hover:bg-white/[0.08] text-zinc-300 border border-white/[0.08] cursor-pointer disabled:opacity-50">忽略告警</button>
-              <button @click="batchSetIgnore(false)" :disabled="batchWorking" class="px-2.5 py-1.5 text-xs rounded-lg bg-white/[0.04] hover:bg-white/[0.08] text-zinc-300 border border-white/[0.08] cursor-pointer disabled:opacity-50">恢复告警</button>
+              <button @click="batchSetIgnore(false)" :disabled="batchWorking" class="px-2.5 py-1.5 text-xs rounded-lg cursor-pointer disabled:opacity-50" :class="edgeOnlyIgnored ? 'bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-200 border border-emerald-500/35' : 'bg-white/[0.04] hover:bg-white/[0.08] text-zinc-300 border border-white/[0.08]'">恢复告警</button>
               <button @click="exportSelectedCSV" class="px-2.5 py-1.5 text-xs rounded-lg bg-emerald-500/[0.12] hover:bg-emerald-500/[0.22] text-emerald-200 border border-emerald-500/25 cursor-pointer">导出选中</button>
               <button @click="selectedAssetIds = []" class="ml-auto text-zinc-400 hover:text-white cursor-pointer">清除选择</button>
             </div>
@@ -991,7 +997,7 @@
               </div>
             </div>
             <div v-if="pagedEdgeAssets.length === 0" class="md:col-span-2 xl:col-span-3 panel rounded-xl py-12 text-center text-sm text-zinc-500">
-              当前筛选条件下暂无边缘资产（可取消勾选「仅看有效在线」查看离线资产）
+              {{ edgeOnlyIgnored ? '当前筛选条件下暂无已忽略的边缘资产（可取消分类/状态筛选查看全部已忽略资产）' : '当前筛选条件下暂无边缘资产（可取消勾选「仅看有效在线」查看离线资产）' }}
             </div>
           </div>
 
@@ -1056,7 +1062,7 @@
                   </td>
                 </tr>
                 <tr v-if="pagedEdgeAssets.length === 0">
-                  <td colspan="7" class="py-14 text-center text-sm text-zinc-500">该分类下暂无边缘资产（可取消勾选「仅看有效在线」查看离线资产）</td>
+                  <td colspan="7" class="py-14 text-center text-sm text-zinc-500">{{ edgeOnlyIgnored ? '当前筛选条件下暂无已忽略的边缘资产' : '该分类下暂无边缘资产（可取消勾选「仅看有效在线」查看离线资产）' }}</td>
                 </tr>
               </tbody>
             </table>
