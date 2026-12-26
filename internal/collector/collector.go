@@ -603,6 +603,7 @@ func (c *Collector) fillHTTPAsset(ctx context.Context, a *model.Asset, resp *htt
 		}
 		a.FaviconHash = c.FetchFaviconFromHTML(ctx, scheme, hostHeader, baseURL, bodyStr)
 	}
+	applyFaviconTech(a)
 }
 
 func isLegacyServer(srv string) bool {
@@ -838,6 +839,7 @@ func (c *Collector) probeOneWithHint(ctx context.Context, targetID int64, host s
 		if strings.Contains(lowB, "<html") || strings.Contains(lowB, "<!doctype") || a.Title != "" {
 			a.FaviconHash = c.FetchFaviconFromHTML(pinCtx, a.Scheme, host, baseURL, bodyForFav)
 		}
+		applyFaviconTech(&a)
 	}
 	// Login redirect tag (tiny JS/meta jump to SSO login) marks a real authentication entry, not a soft_404
 	if model.HasTag(a.RiskTags, "login_redirect") && a.StatusCode == 200 {
@@ -854,6 +856,7 @@ func (c *Collector) probeOneWithHint(ctx context.Context, targetID int64, host s
 				a.HasPassword = hasPasswordField(strings.ToLower(b2))
 				a.Server = r2.Header.Get("Server")
 				a.RiskTags = model.AddTag(a.RiskTags, "ua_rechecked")
+				applyFaviconTech(&a)
 			}
 		}
 	}
@@ -1465,6 +1468,7 @@ func (c *Collector) probeSingleHostPort(ctx context.Context, targetID int64, p m
 			// Pass host:port so /favicon.ico fallback fetches THIS port's icon, not port 80/443's.
 			a.FaviconHash = c.FetchFaviconFromHTML(pinCtx, a.Scheme, p.Host, urlStr, bodyStr)
 		}
+		applyFaviconTech(&a)
 		if c.uaRecheck && shouldUARecheck(a.StatusCode, a.Title, bodyStr) {
 			pinCtx := withDialPin(ctx, a.Scheme, strings.Split(a.IPs, ","))
 			if r2, b2, l2, ok2 := c.requestOnce(pinCtx, a.Scheme, p.Host, "", 5*time.Second, 192*1024, true); ok2 {
@@ -1477,6 +1481,7 @@ func (c *Collector) probeSingleHostPort(ctx context.Context, targetID int64, p m
 					a.HasPassword = hasPasswordField(strings.ToLower(b2))
 					a.Server = r2.Header.Get("Server")
 					a.RiskTags = model.AddTag(a.RiskTags, "ua_rechecked")
+					applyFaviconTech(&a)
 				}
 			}
 		}
@@ -1572,8 +1577,9 @@ func populateTLS(a *model.Asset, resp *http.Response, verifyHost string) {
 func detectTechStack(h http.Header, body string) string {
 	var techs []string
 	add := func(name string) {
+		lowName := strings.ToLower(name)
 		for _, t := range techs {
-			if t == name {
+			if strings.ToLower(t) == lowName {
 				return
 			}
 		}
@@ -1637,6 +1643,9 @@ func detectTechStack(h http.Header, body string) string {
 	}
 	for _, cms := range MatchEHoleFingerprints(h, extractTitle(body), body) {
 		add(cms)
+	}
+	for _, name := range MatchWappalyzer(h, body) {
+		add(name)
 	}
 	return strings.Join(techs, ", ")
 }
