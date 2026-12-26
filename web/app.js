@@ -70,6 +70,7 @@ createApp({
     const eventTypeFilter = ref(initParams.get('ev_type') || '');
     const eventSeverityFilter = ref(initParams.get('ev_sev') || '');
     const eventPage = ref(1);
+    const selectedEventIds = ref([]);
 
     const assetView = ref(['host', 'ip', 'tech'].includes(initParams.get('view')) ? initParams.get('view') : 'host');
     const assetSearch = ref(initParams.get('q') || '');
@@ -908,6 +909,7 @@ createApp({
         if (mySeq !== eventsReqSeq) return;
         events.value = Array.isArray(res.events) ? res.events : [];
         eventServerTotal.value = Number(res.total) || 0;
+        selectedEventIds.value = [];
         if (eventPage.value > Math.max(1, Math.ceil(eventServerTotal.value / 24))) {
           eventPage.value = Math.max(1, Math.ceil(eventServerTotal.value / 24));
         }
@@ -930,10 +932,81 @@ createApp({
     });
     watch(selectedTargetId, () => {
       if (activeTab.value === 'events') {
+        selectedEventIds.value = [];
         if (eventPage.value !== 1) eventPage.value = 1;
         else loadEventsPage();
       }
     });
+
+    const allPageEventsSelected = computed(() => {
+      const list = pagedEvents.value;
+      if (!list.length) return false;
+      return list.every(ev => selectedEventIds.value.includes(ev.id));
+    });
+
+    function toggleEventSelect(id) {
+      const set = new Set(selectedEventIds.value);
+      if (set.has(id)) set.delete(id); else set.add(id);
+      selectedEventIds.value = [...set];
+    }
+
+    function toggleSelectAllPageEvents() {
+      const set = new Set(selectedEventIds.value);
+      const pageIds = pagedEvents.value.map(ev => ev.id);
+      if (allPageEventsSelected.value) {
+        for (const id of pageIds) set.delete(id);
+      } else {
+        for (const id of pageIds) set.add(id);
+      }
+      selectedEventIds.value = [...set];
+    }
+
+    async function reloadAfterEventDelete() {
+      selectedEventIds.value = [];
+      if (activeTab.value !== 'events') return;
+      await loadEventsPage();
+      if (eventPage.value > eventTotalPages.value) eventPage.value = eventTotalPages.value;
+    }
+
+    async function deleteEvent(ev) {
+      if (!ev || !ev.id) return;
+      if (!confirm(`确认删除这条变动记录（${ev.host || ''}）？\n\n只删除时间线记录，不影响资产台账本身。`)) return;
+      try {
+        await apiJSON('/api/events/' + ev.id, { method: 'DELETE' });
+        showToast('已删除该条变动记录');
+        await reloadAfterEventDelete();
+      } catch (e) { showToast('删除失败：' + e.message, true); }
+    }
+
+    async function deleteSelectedEvents() {
+      const ids = selectedEventIds.value.slice();
+      if (!ids.length) { showToast('请先勾选要删除的变动记录', true); return; }
+      if (!confirm(`确认删除选中的 ${ids.length} 条变动记录？\n\n只删除时间线记录，不影响资产台账本身。`)) return;
+      try {
+        const data = await apiJSON('/api/events/batch-delete', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ids }),
+        });
+        showToast(`已删除 ${data.deleted || 0} 条变动记录`);
+        await reloadAfterEventDelete();
+      } catch (e) { showToast('批量删除失败：' + e.message, true); }
+    }
+
+    async function purgeNewAssetEvents() {
+      const t = targets.value.find(x => x.id === selectedTargetId.value);
+      const scopeText = selectedTargetId.value > 0 && t ? `目标「${t.name}」` : '全部目标';
+      if (!confirm(`确认清理${scopeText}下所有 NEW_ASSET（新资产）类型的变动记录？\n\n适用于清理早期版本首扫残留的新增事件；只删除时间线里的 NEW_ASSET 记录，不会删除任何资产，也不会改变后续巡检对比基线。`)) return;
+      try {
+        const data = await apiJSON('/api/events/batch-delete', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ all_filtered: true, event_type: 'NEW_ASSET', target_id: selectedTargetId.value }),
+        });
+        showToast(`已清理 ${data.deleted || 0} 条 NEW_ASSET 变动记录`);
+        await reloadAfterEventDelete();
+      } catch (e) { showToast('清理失败：' + e.message, true); }
+    }
 
     watch(selectedTargetId, async (tid) => {
       selectedAssetIds.value = [];
@@ -2265,6 +2338,8 @@ ${recentEvs.length ? recentEvs.map(ev => `<tr><td class="mono">${esc(formatShort
       testAI, testingAI, aiTestResult,
       eventSearch, eventTypeFilter, eventSeverityFilter, eventPage, eventTotalPages, filteredEvents, pagedEvents,
       eventServerTotal, eventsLoadingMore, resetEventFilters, loadEventsPage, openEventAsset, locateAssetInLedger, evUrl,
+      selectedEventIds, allPageEventsSelected, toggleEventSelect, toggleSelectAllPageEvents,
+      deleteEvent, deleteSelectedEvents, purgeNewAssetEvents,
       assetView, assetSearch, assetStatusFilter, assetServiceStateFilter, assetTagFilter, assetHideNoise, assetShowIgnored,
       assetStarOnly, assetCertExpiring, assetTestFilter, assetPage, assetPageSize, assetTotalPages, assetPageInput, jumpAssetPage,
       foldDuplicates, foldedSummary, isFoldExpanded, toggleFoldGroup, expandedFoldKeys,

@@ -538,8 +538,17 @@
               <option value="warning">Warning 警告</option>
               <option value="info">Info 提示</option>
             </select>
+            <label class="flex items-center gap-1.5 text-xs text-zinc-300 cursor-pointer select-none px-1" title="勾选或取消勾选当前页所有事件">
+              <input type="checkbox" :checked="allPageEventsSelected" @change="toggleSelectAllPageEvents" class="accent-emerald-500 cursor-pointer">全选本页
+            </label>
             <button v-if="eventSearch || eventTypeFilter || eventSeverityFilter" @click="resetEventFilters" class="px-2.5 py-1.5 text-xs rounded-lg text-zinc-300 hover:text-white hover:bg-white/[0.06] transition cursor-pointer">清除筛选</button>
+            <button v-if="selectedEventIds.length" @click="deleteSelectedEvents" class="px-2.5 py-1.5 text-xs rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-200 border border-rose-500/30 cursor-pointer transition">
+              删除选中 ({{ selectedEventIds.length }})
+            </button>
             <span class="ml-auto text-xs font-mono text-zinc-300">共 {{ eventServerTotal }} 条 · 第 {{ eventPage }}/{{ eventTotalPages }} 页</span>
+            <button @click="purgeNewAssetEvents" title="删除当前目标范围内所有 NEW_ASSET 类型事件（含早期版本首扫残留记录）；只删时间线记录，不删资产台账" class="px-3 py-1.5 text-xs rounded-lg bg-amber-500/10 hover:bg-amber-500/20 text-amber-200 border border-amber-500/25 cursor-pointer transition">
+              清理 NEW_ASSET
+            </button>
             <button @click="loadEventsPage" :disabled="eventsLoadingMore" class="px-3 py-1.5 text-xs rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-zinc-200 cursor-pointer disabled:opacity-40 transition">
               {{ eventsLoadingMore ? '刷新中…' : '刷新' }}
             </button>
@@ -548,6 +557,7 @@
           <div class="panel rounded-xl divide-y divider overflow-hidden">
             <div v-for="ev in pagedEvents" :key="ev.id" @click="openEventAsset(ev)" title="点击查看该资产详情（可按 Esc 关闭）"
               class="px-5 py-3 hover:bg-white/[0.03] transition flex items-center justify-between gap-4 cursor-pointer group">
+              <input type="checkbox" :checked="selectedEventIds.includes(ev.id)" @click.stop="toggleEventSelect(ev.id)" class="accent-emerald-500 cursor-pointer shrink-0" title="勾选此条记录">
               <div class="min-w-0 flex-1 space-y-1">
                 <div class="flex items-center gap-2 flex-nowrap min-w-0">
                   <span v-if="selectedTargetId === 0" class="px-2 py-0.5 text-xs rounded bg-white/[0.08] text-zinc-200 shrink-0">{{ targetNameMap[ev.target_id] || '目标' }}</span>
@@ -558,6 +568,7 @@
               </div>
               <div class="flex items-center gap-3 shrink-0 ml-auto" @click.stop>
                 <span class="text-xs font-mono text-zinc-300 whitespace-nowrap tabular" :title="formatFullTime(ev.created_at)">{{ formatShortTime(ev.created_at) }}</span>
+                <button @click="deleteEvent(ev)" title="删除此条变动记录（不影响资产台账）" class="opacity-0 group-hover:opacity-100 px-2 py-0.5 text-xs rounded bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 border border-rose-500/20 cursor-pointer transition">删除</button>
                 <button @click="locateAssetInLedger(ev)" title="在多维资产台账中筛选出该域名" class="opacity-0 group-hover:opacity-100 px-2 py-0.5 text-xs rounded bg-white/[0.06] hover:bg-white/[0.14] text-zinc-300 border border-white/10 cursor-pointer transition">定位台账</button>
                 <a v-if="evUrl(ev)" :href="evUrl(ev)" target="_blank" rel="noopener" @click.stop title="新标签访问该资产" class="opacity-0 group-hover:opacity-100 text-xs text-emerald-400 hover:underline transition">↗</a>
               </div>

@@ -21,6 +21,72 @@ func (s *Store) CleanupOldEvents(days int) (int64, error) {
 	return deleted, nil
 }
 
+// DeleteEventsByIDs deletes specific change-timeline rows by primary key.
+// It only touches asset_events and never modifies the asset inventory itself.
+func (s *Store) DeleteEventsByIDs(ids []int64) (int64, error) {
+	seen := make(map[int64]struct{}, len(ids))
+	clean := make([]int64, 0, len(ids))
+	for _, id := range ids {
+		if id <= 0 {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		clean = append(clean, id)
+	}
+	if len(clean) == 0 {
+		return 0, nil
+	}
+
+	tx, err := s.wdb.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+
+	var total int64
+	// Chunk to stay well below SQLite variable limits.
+	const chunkSize = 500
+	for start := 0; start < len(clean); start += chunkSize {
+		end := start + chunkSize
+		if end > len(clean) {
+			end = len(clean)
+		}
+		chunk := clean[start:end]
+		placeholders := make([]string, len(chunk))
+		args := make([]any, len(chunk))
+		for i, id := range chunk {
+			placeholders[i] = "?"
+			args[i] = id
+		}
+		res, err := tx.Exec(`DELETE FROM asset_events WHERE id IN (`+strings.Join(placeholders, ",")+`)`, args...)
+		if err != nil {
+			return 0, err
+		}
+		n, _ := res.RowsAffected()
+		total += n
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return total, nil
+}
+
+// DeleteEventsByFilter deletes asset_events matching the same filter (including target scope,
+// event type, severity, query and non-ignored visibility) used by the timeline list API.
+func (s *Store) DeleteEventsByFilter(f EventFilter) (int64, error) {
+	conds, args := buildEventWhere(f)
+	where := strings.Join(conds, " AND ")
+	res, err := s.wdb.Exec(`DELETE FROM asset_events WHERE `+where, args...)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return n, nil
+}
+
 func (s *Store) InsertEvent(e *model.AssetEvent) error {
 	res, err := s.wdb.Exec(
 		`INSERT INTO asset_events (target_id, host, event_type, severity, old_value, new_value, summary, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,

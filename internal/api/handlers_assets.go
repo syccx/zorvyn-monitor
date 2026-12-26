@@ -90,6 +90,62 @@ func (s *Server) handleListEvents(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, list)
 }
 
+func (s *Server) handleDeleteEvent(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id <= 0 {
+		writeErr(w, 400, "invalid event id")
+		return
+	}
+	n, err := s.store.DeleteEventsByIDs([]int64{id})
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]any{"deleted": n})
+}
+
+func (s *Server) handleBatchDeleteEvents(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		IDs         []int64 `json:"ids"`
+		TargetID    int64   `json:"target_id"`
+		EventType   string  `json:"event_type"`
+		Severity    string  `json:"severity"`
+		Query       string  `json:"q"`
+		AllFiltered bool    `json:"all_filtered"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, 400, "invalid JSON")
+		return
+	}
+
+	var n int64
+	var err error
+	switch {
+	case len(body.IDs) > 0:
+		if len(body.IDs) > 20000 {
+			writeErr(w, 400, "单次删除数量过多（上限 20000）")
+			return
+		}
+		n, err = s.store.DeleteEventsByIDs(body.IDs)
+	case body.AllFiltered || strings.TrimSpace(body.EventType) != "":
+		// Require explicit scope/filter intent so an empty body never clears the whole table silently.
+		n, err = s.store.DeleteEventsByFilter(store.EventFilter{
+			TargetID:  body.TargetID,
+			EventType: strings.TrimSpace(body.EventType),
+			Severity:  strings.TrimSpace(body.Severity),
+			Query:     body.Query,
+		})
+	default:
+		writeErr(w, 400, "请提供要删除的事件 ids 或筛选条件（如 event_type）")
+		return
+	}
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]any{"deleted": n})
+}
+
 func parseInt64Default(s string, def int64) int64 {
 	v, err := strconv.ParseInt(s, 10, 64)
 	if err != nil {
