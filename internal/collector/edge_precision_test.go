@@ -107,12 +107,12 @@ func TestEdgeClassificationPrecision(t *testing.T) {
 		a   model.Asset
 		cat string
 	}{
-		{model.Asset{Host: "admin5-sams.example.edu.cn", Online: true, StatusCode: 200, Title: "省实验中学系统后台"}, "关键业务入口"},
-		{model.Asset{Host: "passport2.example.edu.cn", Online: true, StatusCode: 200, Title: "用户登录", HasPassword: true}, "关键业务入口"},
-		{model.Asset{Host: "vpn.example.edu.cn", Online: true, StatusCode: 200, Title: "SSL VPN登录", HasPassword: true}, VPNCategory},
+		{model.Asset{Host: "admin5-sams.example.edu.cn:8080", Online: true, StatusCode: 200, Title: "省实验中学系统后台"}, "关键业务入口"},
 		{model.Asset{Host: "baolei.example.edu.cn", Online: true, StatusCode: 200, Title: "NSFOCUS&nbsp;OSMS"}, "运维与DevOps"},
 		{model.Asset{Host: "nacos.example.edu.cn:8848", Online: true, StatusCode: 200, Title: "Nacos"}, "数据库与中间件"},
 		{model.Asset{Host: "tijian.example.edu.cn", Online: true, StatusCode: 200, Title: "DICOM数字影像", TechStack: "React"}, "业务应用系统"},
+		{model.Asset{Host: "cs2020-test.example.edu.cn:8080", Online: true, StatusCode: 200, Title: "旧版实验管理系统", TechStack: "Apache Tomcat"}, "测试与旧系统"},
+		{model.Asset{Host: "music.example.edu.cn", Online: true, StatusCode: 200, Title: "音乐学院", Server: "Apache/2.2.15"}, "二级单位与附属"},
 	}
 	for _, p := range pos {
 		a := p.a
@@ -130,11 +130,17 @@ func TestEdgeClassificationPrecision(t *testing.T) {
 		{Host: "404.example.edu.cn:8080", Online: true, StatusCode: 404, Title: ""},
 		{Host: "proxy.example.edu.cn:8000", Online: true, StatusCode: 400, Server: "squid", Title: "ERROR: The requested URL could not be retrieved"},
 		{Host: "vpn-news.example.edu.cn", Online: true, StatusCode: 200, Title: "校园VPN使用指南与常见问题"},
+		{Host: "sso.hunau.edu.cn", Online: true, StatusCode: 200, Title: "统一身份认证平台", TechStack: "CAS, Nginx", HasPassword: true},
+		{Host: "portal.hunau.edu.cn", Online: true, StatusCode: 200, Title: "信息门户"},
+		{Host: "webvpn.hunau.edu.cn", Online: true, StatusCode: 200, Title: "WebVPN登录", HasPassword: true},
+		{Host: "vpn.example.edu.cn", Online: true, StatusCode: 200, Title: "SSL VPN登录", HasPassword: true},
+		{Host: "passport.example.edu.cn", Online: true, StatusCode: 200, Title: "用户登录", HasPassword: true},
+		{Host: "login.example.edu.cn", Online: true, StatusCode: 200, Title: "用户登录", HasPassword: true},
 	}
 	for i := range neg {
 		ClassifyEdgeAsset(&neg[i])
-		if neg[i].AssetTier != "core" {
-			t.Errorf("expected %s to stay core, got edge %s (%s, score %d)", neg[i].Host, neg[i].EdgeCategory, neg[i].EdgeReason, neg[i].EdgeScore)
+		if neg[i].AssetTier != "core" || neg[i].EdgeScore >= 40 {
+			t.Errorf("expected %s to stay core with score<40, got %s/%s (score %d)", neg[i].Host, neg[i].AssetTier, neg[i].EdgeCategory, neg[i].EdgeScore)
 		}
 	}
 

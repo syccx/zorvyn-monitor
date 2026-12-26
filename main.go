@@ -103,6 +103,15 @@ func main() {
 			log.Printf("资产精准分类 v4 离线回填完成：已重算 %d 条存量资产", n)
 		}
 	}
+	// One-time offline backfill v5: exclude SSO/portal/VPN core gateways from default edge tier and prioritize weak/legacy signals
+	if st.GetSetting("edge_precision_v5_done") != "1" {
+		if n, err := st.ReclassifyAll(); err == nil {
+			_ = st.SetSetting("edge_precision_v5_done", "1")
+			log.Printf("边缘分类规则纠偏 v5 离线回填完成：已重算 %d 条存量资产", n)
+		} else {
+			log.Printf("边缘分类规则纠偏 v5 离线回填失败: %v", err)
+		}
+	}
 	// One-time cleanup of legacy orphan assets (target_id not in targets, e.g. target_id=0 rows) and domain-parking mirror placeholders.
 	if st.GetSetting("discovery_noise_v1_done") != "1" {
 		orphanDel, _ := st.CleanupOrphanAssets()

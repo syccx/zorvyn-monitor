@@ -249,9 +249,6 @@ func classifyOneContext(a *model.Asset, cnameCount map[string]int, genericFav ma
 	if model.HasTag(a.RiskTags, "legacy_stack") {
 		riskBonus += 10
 	}
-	if model.HasTag(a.RiskTags, "login_form") {
-		riskBonus += 12
-	}
 	if a.DanglingCNAME != "" {
 		riskBonus += 30
 	}
@@ -259,11 +256,35 @@ func classifyOneContext(a *model.Asset, cnameCount map[string]int, genericFav ma
 		riskBonus += 6
 	}
 
+	// 登录入口本身不等于薄弱：普通业务/管理后台需要同时带有非统一认证暴露面或脆弱信号才算边缘。
+	adminWeakSignal := hasCustomPort || isOutlier ||
+		model.HasTag(a.RiskTags, "legacy_stack") || model.HasTag(a.RiskTags, "stack_leak") ||
+		model.HasTag(a.RiskTags, "unauth_risk") || a.CertIssues != ""
+
+	// 学校统一认证(SSO/CAS)、统一信息门户与 VPN 网关属于防护集中的核心正门，默认不算边缘资产（测试环境除外）。
+	isUnifiedCoreEntry := false
+	if !hasTestSignal {
+		for _, tk := range tokens {
+			switch tk {
+			case "sso", "cas", "passport", "ids", "idp", "iam", "portal", "ehall", "e-hall":
+				isUnifiedCoreEntry = true
+			}
+		}
+		if matchAnyStr(lowTitle, []string{"统一身份认证", "统一认证", "统一登录", "单点登录", "统一门户", "信息门户", "综合门户"}) {
+			isUnifiedCoreEntry = true
+		}
+	}
+	isCoreGateway := (vpnSelf || isUnifiedCoreEntry) && !hasTestSignal
+
 	category := CoreCategory
 	baseScore := 0
 	var reasons []string
 
 	switch {
+	case hasTestSignal:
+		category = "测试与旧系统"
+		baseScore = 62
+		reasons = append(reasons, "测试/预发布/旧版特征")
 	case isDevice && st != model.ServiceStateWebVPN:
 		category = "设备与物联网"
 		baseScore = 55
@@ -276,15 +297,11 @@ func classifyOneContext(a *model.Asset, cnameCount map[string]int, genericFav ma
 		category = "运维与DevOps"
 		baseScore = 58
 		reasons = append(reasons, "DevOps/运维安全组件")
-	case hasTestSignal:
-		category = "测试与旧系统"
-		baseScore = 62
-		reasons = append(reasons, "测试/预发布/旧版特征")
 	case vpnSelf:
 		category = VPNCategory
 		baseScore = 58
 		reasons = append(reasons, "VPN远程接入入口")
-	case adminStrong && (st == model.ServiceStateLive || st == model.ServiceStateAuth || passwordForm):
+	case adminStrong && (st == model.ServiceStateLive || st == model.ServiceStateAuth || passwordForm) && adminWeakSignal:
 		category = "关键业务入口"
 		baseScore = 52
 		if matchAnyStr(lowTitle, []string{"统一身份", "统一认证", "sso", "教务", "一卡通", "财务", "oa", "协同办公", "管理后台", "后台", "堡垒机"}) || strings.Contains(strings.Join(tokens, ","), "sso") || strings.Contains(strings.Join(tokens, ","), "admin") {
@@ -317,10 +334,10 @@ func classifyOneContext(a *model.Asset, cnameCount map[string]int, genericFav ma
 			baseScore = 48
 		}
 		reasons = append(reasons, "业务应用系统")
-	case isOrg && (a.CertIssues != "" || isCloud || hasCustomPort && st == model.ServiceStateLive || isOutlier || model.HasTag(a.RiskTags, "legacy_stack") || hasTestSignal):
+	case isOrg && (a.CertIssues != "" || isCloud || hasCustomPort && st == model.ServiceStateLive || isOutlier || model.HasTag(a.RiskTags, "legacy_stack") || model.HasTag(a.RiskTags, "stack_leak") || model.HasTag(a.RiskTags, "unauth_risk") || hasTestSignal):
 
 		category = "二级单位与附属"
-		baseScore = 30
+		baseScore = 40
 		reasons = append(reasons, "二级单位站点+边缘特征信号")
 	}
 
@@ -373,7 +390,7 @@ func classifyOneContext(a *model.Asset, cnameCount map[string]int, genericFav ma
 	}
 
 	isEdge := false
-	if category != CoreCategory && score >= 40 {
+	if category != CoreCategory && score >= 40 && !isCoreGateway {
 		switch st {
 		case model.ServiceStateLive, model.ServiceStateAuth, model.ServiceStateBanner:
 			isEdge = true
@@ -389,13 +406,24 @@ func classifyOneContext(a *model.Asset, cnameCount map[string]int, genericFav ma
 		}
 	}
 
-	if category == "二级单位与附属" && !isCloud && a.DanglingCNAME == "" && a.CertIssues == "" && !isNonStdWeb && !isOutlier && !model.HasTag(a.RiskTags, "legacy_stack") && !hasTestSignal {
+	if category == "二级单位与附属" && !isCloud && a.DanglingCNAME == "" && a.CertIssues == "" && !isNonStdWeb && !isOutlier && !model.HasTag(a.RiskTags, "legacy_stack") && !model.HasTag(a.RiskTags, "stack_leak") && !model.HasTag(a.RiskTags, "unauth_risk") && !hasTestSignal {
 		isEdge = false
 	}
 
-	if isCollegeHomepage && !isOutlier && !isNonStdWeb && !hasTestSignal && a.DanglingCNAME == "" {
+	collegeWeakSignal := isNonStdWeb || hasTestSignal || isOutlier || a.DanglingCNAME != "" ||
+		a.CertIssues != "" || model.HasTag(a.RiskTags, "legacy_stack") ||
+		model.HasTag(a.RiskTags, "stack_leak") || model.HasTag(a.RiskTags, "unauth_risk")
+	if isCollegeHomepage && !collegeWeakSignal {
 		isEdge = false
 		category = CoreCategory
+	}
+
+	if isCoreGateway {
+		isEdge = false
+		category = CoreCategory
+		if score > 20 {
+			score = 20
+		}
 	}
 
 	if isEdge {
@@ -405,7 +433,7 @@ func classifyOneContext(a *model.Asset, cnameCount map[string]int, genericFav ma
 		a.AssetTier = "core"
 		if category == "内网映射暴露" || st == model.ServiceStateIntranetPublished {
 
-			if st == model.ServiceStateIntranetPublished && a.ManualTier != "core" {
+			if st == model.ServiceStateIntranetPublished && a.ManualTier != "core" && !isCoreGateway {
 				a.AssetTier = "edge"
 				a.EdgeCategory = "内网映射暴露"
 				if score < 40 {
@@ -468,6 +496,10 @@ func classifyOneContext(a *model.Asset, cnameCount map[string]int, genericFav ma
 		default:
 			a.EdgeReason = "常规公开站点或主页"
 		}
+	}
+
+	if isCoreGateway {
+		a.EdgeReason = "学校统一认证/信息门户或VPN核心入口（防护集中，非薄弱边缘资产）"
 	}
 
 	if manual != "" || manualTier != "" {
