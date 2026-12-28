@@ -49,15 +49,20 @@ func (s *Store) CleanupOrphanScreenshots(dir string) (int, error) {
 		}
 		return 0, err
 	}
-	rows, err := s.db.Query(`SELECT COALESCE(screenshot, '') FROM assets WHERE screenshot != ''`)
+	rows, err := s.db.Query(`SELECT COALESCE(screenshot, ''), COALESCE(prev_screenshot, '') FROM assets WHERE screenshot != '' OR prev_screenshot != ''`)
 	if err != nil {
 		return 0, err
 	}
 	referenced := make(map[string]struct{})
 	for rows.Next() {
-		var name string
-		if rows.Scan(&name) == nil && name != "" {
-			referenced[filepath.Base(name)] = struct{}{}
+		var s1, s2 string
+		if rows.Scan(&s1, &s2) == nil {
+			if s1 != "" {
+				referenced[filepath.Base(s1)] = struct{}{}
+			}
+			if s2 != "" {
+				referenced[filepath.Base(s2)] = struct{}{}
+			}
 		}
 	}
 	if err := rows.Err(); err != nil {

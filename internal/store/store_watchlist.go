@@ -34,7 +34,8 @@ func builtinWatchlistRules() []model.WatchlistRule {
 			MatchMode:         "any",
 			TechKeywords:      "泛微,weaver,e-cology,e-bridge,emobile,ecology",
 			TitleKeywords:     "泛微,e-cology,weaver,协同办公,e-mobile",
-			ProbePath:         "/wui/index.html",
+			ExcludeKeywords:   "404 Not Found,访问出错",
+			ProbePath:         "/wui/index.html\n/weaver/weaver.common.Ctrl",
 			ProbeStatusCodes:  "200",
 			ProbeBodyKeywords: "ecology,weaver,泛微,wui/common",
 		},
@@ -50,7 +51,8 @@ func builtinWatchlistRules() []model.WatchlistRule {
 			MatchMode:         "any",
 			TechKeywords:      "致远,seeyon",
 			TitleKeywords:     "致远,seeyon,a8+,a6+,g6",
-			ProbePath:         "/seeyon/index.jsp",
+			ExcludeKeywords:   "404 Not Found,访问出错",
+			ProbePath:         "/seeyon/index.jsp\n/seeyon/main.do",
 			ProbeStatusCodes:  "200,302",
 			ProbeBodyKeywords: "seeyon,致远,main.do,ctpMain",
 		},
@@ -82,7 +84,8 @@ func builtinWatchlistRules() []model.WatchlistRule {
 			MatchMode:         "any",
 			TechKeywords:      "若依,ruoyi",
 			TitleKeywords:     "若依,ruoyi",
-			ProbePath:         "/login",
+			ExcludeKeywords:   "404 Not Found,访问出错",
+			ProbePath:         "/login\n/prod-api/captchaImage",
 			ProbeStatusCodes:  "200",
 			ProbeBodyKeywords: "ruoyi,若依,/captchaImage,ry-ui",
 		},
@@ -146,9 +149,10 @@ func builtinWatchlistRules() []model.WatchlistRule {
 			MatchMode:         "any",
 			TechKeywords:      "swagger,knife4j,actuator",
 			TitleKeywords:     "swagger,knife4j,api文档,接口文档",
-			ProbePath:         "/swagger-ui/index.html",
+			ExcludeKeywords:   "404 Not Found,访问出错",
+			ProbePath:         "/swagger-ui/index.html\n/swagger-ui.html\n/doc.html\n/v3/api-docs",
 			ProbeStatusCodes:  "200",
-			ProbeBodyKeywords: "swagger-ui,SwaggerUIBundle,swagger-ui-bundle",
+			ProbeBodyKeywords: "swagger-ui,SwaggerUIBundle,swagger-ui-bundle,knife4j,openapi",
 		},
 		{
 			BuiltinKey:        "hikvision_dahua",
@@ -255,9 +259,9 @@ func (s *Store) seedBuiltinWatchlistRules() error {
 	stmt, err := s.wdb.Prepare(`
 		INSERT OR IGNORE INTO watchlist_rules (
 			builtin_key, name, category, description, severity, enabled, alert_on_match, builtin, match_mode,
-			tech_keywords, title_keywords, favicon_hashes, server_keywords, banner_keywords, host_keywords, ports,
+			tech_keywords, title_keywords, favicon_hashes, server_keywords, banner_keywords, host_keywords, ports, exclude_keywords,
 			probe_path, probe_status_codes, probe_body_keywords, probe_header_keywords
-		) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`)
 	if err != nil {
 		return err
@@ -266,7 +270,7 @@ func (s *Store) seedBuiltinWatchlistRules() error {
 	for _, r := range builtinWatchlistRules() {
 		if _, err := stmt.Exec(
 			r.BuiltinKey, r.Name, r.Category, r.Description, r.Severity, boolToInt(r.Enabled), boolToInt(r.AlertOnMatch), r.MatchMode,
-			r.TechKeywords, r.TitleKeywords, r.FaviconHashes, r.ServerKeywords, r.BannerKeywords, r.HostKeywords, r.Ports,
+			r.TechKeywords, r.TitleKeywords, r.FaviconHashes, r.ServerKeywords, r.BannerKeywords, r.HostKeywords, r.Ports, r.ExcludeKeywords,
 			r.ProbePath, r.ProbeStatusCodes, r.ProbeBodyKeywords, r.ProbeHeaderKeywords,
 		); err != nil {
 			return err
@@ -275,7 +279,65 @@ func (s *Store) seedBuiltinWatchlistRules() error {
 	return nil
 }
 
-const watchlistRuleColumns = `id, COALESCE(builtin_key,''), name, COALESCE(category,'通用组件'), COALESCE(description,''), COALESCE(severity,'warning'), enabled, alert_on_match, builtin, COALESCE(match_mode,'any'), COALESCE(tech_keywords,''), COALESCE(title_keywords,''), COALESCE(favicon_hashes,''), COALESCE(server_keywords,''), COALESCE(banner_keywords,''), COALESCE(host_keywords,''), COALESCE(ports,''), COALESCE(probe_path,''), COALESCE(probe_status_codes,''), COALESCE(probe_body_keywords,''), COALESCE(probe_header_keywords,''), created_at, updated_at`
+// ResetBuiltinWatchlistRules restores all built-in rules to factory defaults while keeping custom rules intact.
+func (s *Store) ResetBuiltinWatchlistRules() (int, error) {
+	tx, err := s.wdb.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	now := dbTime(time.Now())
+	updStmt, err := tx.Prepare(`
+		UPDATE watchlist_rules SET
+			name = ?, category = ?, description = ?, severity = ?, enabled = ?, alert_on_match = ?, match_mode = ?,
+			tech_keywords = ?, title_keywords = ?, favicon_hashes = ?, server_keywords = ?, banner_keywords = ?, host_keywords = ?, ports = ?, exclude_keywords = ?,
+			probe_path = ?, probe_status_codes = ?, probe_body_keywords = ?, probe_header_keywords = ?, updated_at = ?
+		WHERE builtin_key = ?
+	`)
+	if err != nil {
+		return 0, err
+	}
+	defer updStmt.Close()
+	insStmt, err := tx.Prepare(`
+		INSERT OR IGNORE INTO watchlist_rules (
+			builtin_key, name, category, description, severity, enabled, alert_on_match, builtin, match_mode,
+			tech_keywords, title_keywords, favicon_hashes, server_keywords, banner_keywords, host_keywords, ports, exclude_keywords,
+			probe_path, probe_status_codes, probe_body_keywords, probe_header_keywords, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`)
+	if err != nil {
+		return 0, err
+	}
+	defer insStmt.Close()
+	restored := 0
+	for _, r := range builtinWatchlistRules() {
+		res, err := updStmt.Exec(
+			r.Name, r.Category, r.Description, r.Severity, boolToInt(r.Enabled), boolToInt(r.AlertOnMatch), r.MatchMode,
+			r.TechKeywords, r.TitleKeywords, r.FaviconHashes, r.ServerKeywords, r.BannerKeywords, r.HostKeywords, r.Ports, r.ExcludeKeywords,
+			r.ProbePath, r.ProbeStatusCodes, r.ProbeBodyKeywords, r.ProbeHeaderKeywords, now, r.BuiltinKey,
+		)
+		if err != nil {
+			return 0, err
+		}
+		n, _ := res.RowsAffected()
+		if n == 0 {
+			if _, err := insStmt.Exec(
+				r.BuiltinKey, r.Name, r.Category, r.Description, r.Severity, boolToInt(r.Enabled), boolToInt(r.AlertOnMatch), r.MatchMode,
+				r.TechKeywords, r.TitleKeywords, r.FaviconHashes, r.ServerKeywords, r.BannerKeywords, r.HostKeywords, r.Ports, r.ExcludeKeywords,
+				r.ProbePath, r.ProbeStatusCodes, r.ProbeBodyKeywords, r.ProbeHeaderKeywords, now, now,
+			); err != nil {
+				return 0, err
+			}
+		}
+		restored++
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return restored, nil
+}
+
+const watchlistRuleColumns = `id, COALESCE(builtin_key,''), name, COALESCE(category,'通用组件'), COALESCE(description,''), COALESCE(severity,'warning'), enabled, alert_on_match, builtin, COALESCE(match_mode,'any'), COALESCE(tech_keywords,''), COALESCE(title_keywords,''), COALESCE(favicon_hashes,''), COALESCE(server_keywords,''), COALESCE(banner_keywords,''), COALESCE(host_keywords,''), COALESCE(ports,''), COALESCE(exclude_keywords,''), COALESCE(probe_path,''), COALESCE(probe_status_codes,''), COALESCE(probe_body_keywords,''), COALESCE(probe_header_keywords,''), created_at, updated_at`
 
 func parseWatchlistTime(s string) time.Time {
 	if t, ok := parseLegacyDBTime(s); ok {
@@ -291,7 +353,7 @@ func scanWatchlistRule(scanner interface{ Scan(...any) error }) (model.Watchlist
 	err := scanner.Scan(
 		&r.ID, &r.BuiltinKey, &r.Name, &r.Category, &r.Description, &r.Severity,
 		&enabled, &alert, &builtin, &r.MatchMode,
-		&r.TechKeywords, &r.TitleKeywords, &r.FaviconHashes, &r.ServerKeywords, &r.BannerKeywords, &r.HostKeywords, &r.Ports,
+		&r.TechKeywords, &r.TitleKeywords, &r.FaviconHashes, &r.ServerKeywords, &r.BannerKeywords, &r.HostKeywords, &r.Ports, &r.ExcludeKeywords,
 		&r.ProbePath, &r.ProbeStatusCodes, &r.ProbeBodyKeywords, &r.ProbeHeaderKeywords,
 		&createdRaw, &updatedRaw,
 	)
@@ -353,14 +415,14 @@ func (s *Store) CreateWatchlistRule(r *model.WatchlistRule) error {
 	res, err := s.wdb.Exec(`
 		INSERT INTO watchlist_rules (
 			name, category, description, severity, enabled, alert_on_match, builtin, match_mode,
-			tech_keywords, title_keywords, favicon_hashes, server_keywords, banner_keywords, host_keywords, ports,
+			tech_keywords, title_keywords, favicon_hashes, server_keywords, banner_keywords, host_keywords, ports, exclude_keywords,
 			probe_path, probe_status_codes, probe_body_keywords, probe_header_keywords, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`,
 		strings.TrimSpace(r.Name), strings.TrimSpace(r.Category), strings.TrimSpace(r.Description), r.Severity,
 		boolToInt(r.Enabled), boolToInt(r.AlertOnMatch), r.MatchMode,
 		strings.TrimSpace(r.TechKeywords), strings.TrimSpace(r.TitleKeywords), strings.TrimSpace(r.FaviconHashes),
-		strings.TrimSpace(r.ServerKeywords), strings.TrimSpace(r.BannerKeywords), strings.TrimSpace(r.HostKeywords), strings.TrimSpace(r.Ports),
+		strings.TrimSpace(r.ServerKeywords), strings.TrimSpace(r.BannerKeywords), strings.TrimSpace(r.HostKeywords), strings.TrimSpace(r.Ports), strings.TrimSpace(r.ExcludeKeywords),
 		strings.TrimSpace(r.ProbePath), strings.TrimSpace(r.ProbeStatusCodes), strings.TrimSpace(r.ProbeBodyKeywords), strings.TrimSpace(r.ProbeHeaderKeywords),
 		now, now,
 	)
@@ -387,14 +449,14 @@ func (s *Store) UpdateWatchlistRule(r *model.WatchlistRule) error {
 	res, err := s.wdb.Exec(`
 		UPDATE watchlist_rules SET
 			name = ?, category = ?, description = ?, severity = ?, enabled = ?, alert_on_match = ?, match_mode = ?,
-			tech_keywords = ?, title_keywords = ?, favicon_hashes = ?, server_keywords = ?, banner_keywords = ?, host_keywords = ?, ports = ?,
+			tech_keywords = ?, title_keywords = ?, favicon_hashes = ?, server_keywords = ?, banner_keywords = ?, host_keywords = ?, ports = ?, exclude_keywords = ?,
 			probe_path = ?, probe_status_codes = ?, probe_body_keywords = ?, probe_header_keywords = ?, updated_at = ?
 		WHERE id = ?
 	`,
 		strings.TrimSpace(r.Name), strings.TrimSpace(r.Category), strings.TrimSpace(r.Description), r.Severity,
 		boolToInt(r.Enabled), boolToInt(r.AlertOnMatch), r.MatchMode,
 		strings.TrimSpace(r.TechKeywords), strings.TrimSpace(r.TitleKeywords), strings.TrimSpace(r.FaviconHashes),
-		strings.TrimSpace(r.ServerKeywords), strings.TrimSpace(r.BannerKeywords), strings.TrimSpace(r.HostKeywords), strings.TrimSpace(r.Ports),
+		strings.TrimSpace(r.ServerKeywords), strings.TrimSpace(r.BannerKeywords), strings.TrimSpace(r.HostKeywords), strings.TrimSpace(r.Ports), strings.TrimSpace(r.ExcludeKeywords),
 		strings.TrimSpace(r.ProbePath), strings.TrimSpace(r.ProbeStatusCodes), strings.TrimSpace(r.ProbeBodyKeywords), strings.TrimSpace(r.ProbeHeaderKeywords),
 		dbTime(time.Now()), r.ID,
 	)
@@ -416,6 +478,9 @@ func (s *Store) DeleteWatchlistRule(id int64) error {
 	if _, err := tx.Exec(`DELETE FROM watchlist_hits WHERE rule_id = ?`, id); err != nil {
 		return err
 	}
+	if _, err := tx.Exec(`DELETE FROM watchlist_probe_log WHERE rule_id = ?`, id); err != nil {
+		return err
+	}
 	res, err := tx.Exec(`DELETE FROM watchlist_rules WHERE id = ?`, id)
 	if err != nil {
 		return err
@@ -424,6 +489,117 @@ func (s *Store) DeleteWatchlistRule(id int64) error {
 		return sql.ErrNoRows
 	}
 	return tx.Commit()
+}
+
+// DeleteWatchlistHit removes a single persisted hit (e.g., marking a probe result as false positive).
+func (s *Store) DeleteWatchlistHit(ruleID, targetID int64, host string) error {
+	_, err := s.wdb.Exec(`DELETE FROM watchlist_hits WHERE rule_id = ? AND target_id = ? AND host = ?`, ruleID, targetID, strings.TrimSpace(host))
+	return err
+}
+
+// RecordWatchlistProbed records hosts probed for a rule to support incremental deduplication.
+func (s *Store) RecordWatchlistProbed(ruleID, targetID int64, hosts []string) error {
+	if len(hosts) == 0 {
+		return nil
+	}
+	tx, err := s.wdb.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	now := dbTime(time.Now())
+	stmt, err := tx.Prepare(`
+		INSERT INTO watchlist_probe_log (rule_id, target_id, host, probed_at)
+		VALUES (?, ?, ?, ?)
+		ON CONFLICT(rule_id, target_id, host) DO UPDATE SET probed_at = excluded.probed_at
+	`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+	for _, h := range hosts {
+		h = strings.TrimSpace(h)
+		if h == "" {
+			continue
+		}
+		if _, err := stmt.Exec(ruleID, targetID, h, now); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// ListRecentlyProbedHosts returns hosts probed for ruleID after since.
+func (s *Store) ListRecentlyProbedHosts(ruleID, targetID int64, since time.Time) (map[string]bool, error) {
+	var rows *sql.Rows
+	var err error
+	if targetID > 0 {
+		rows, err = s.db.Query(`SELECT target_id, host FROM watchlist_probe_log WHERE rule_id = ? AND target_id = ? AND probed_at >= ?`, ruleID, targetID, dbTime(since))
+	} else {
+		rows, err = s.db.Query(`SELECT target_id, host FROM watchlist_probe_log WHERE rule_id = ? AND probed_at >= ?`, ruleID, dbTime(since))
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make(map[string]bool)
+	for rows.Next() {
+		var tid int64
+		var h string
+		if rows.Scan(&tid, &h) == nil {
+			out[fmt.Sprintf("%d|%s", tid, h)] = true
+		}
+	}
+	return out, rows.Err()
+}
+
+// ImportWatchlistRules merges an imported JSON rule set by builtin_key or name.
+func (s *Store) ImportWatchlistRules(rules []model.WatchlistRule) (added, updated int, err error) {
+	existing, err := s.ListWatchlistRules()
+	if err != nil {
+		return 0, 0, err
+	}
+	byKey := map[string]model.WatchlistRule{}
+	byName := map[string]model.WatchlistRule{}
+	for _, r := range existing {
+		if r.BuiltinKey != "" {
+			byKey[r.BuiltinKey] = r
+		}
+		byName[strings.ToLower(strings.TrimSpace(r.Name))] = r
+	}
+	for i := range rules {
+		r := rules[i]
+		r.Name = strings.TrimSpace(r.Name)
+		if r.Name == "" {
+			continue
+		}
+		if r.BuiltinKey != "" {
+			if ex, ok := byKey[r.BuiltinKey]; ok {
+				r.ID = ex.ID
+				r.Builtin = ex.Builtin
+				if err := s.UpdateWatchlistRule(&r); err != nil {
+					return added, updated, err
+				}
+				updated++
+				continue
+			}
+		}
+		if ex, ok := byName[strings.ToLower(r.Name)]; ok {
+			r.ID = ex.ID
+			r.Builtin = ex.Builtin
+			r.BuiltinKey = ex.BuiltinKey
+			if err := s.UpdateWatchlistRule(&r); err != nil {
+				return added, updated, err
+			}
+			updated++
+			continue
+		}
+		if err := s.CreateWatchlistRule(&r); err != nil {
+			return added, updated, err
+		}
+		added++
+	}
+	return added, updated, nil
 }
 
 func (s *Store) UpsertWatchlistHits(hits []WatchlistHitRecord) error {
@@ -601,6 +777,14 @@ func EvaluateWatchlistRule(rule model.WatchlistRule, a model.Asset) (bool, strin
 	if len(checks) == 0 {
 		return false, ""
 	}
+	if exclTokens := splitWatchlistTokens(rule.ExcludeKeywords); len(exclTokens) > 0 {
+		blob := strings.ToLower(a.Title + " " + a.TechStack + " " + a.Banner + " " + a.Host)
+		for _, ex := range exclTokens {
+			if strings.Contains(blob, strings.ToLower(ex)) {
+				return false, ""
+			}
+		}
+	}
 	var evidences []string
 	hitCount := 0
 	for _, c := range checks {
@@ -767,4 +951,64 @@ func (s *Store) ScreenWatchlist(ruleID, targetID int64, onlineOnly, hideIgnored 
 		return matches[i].RuleName < matches[j].RuleName
 	})
 	return matches, counts, nil
+}
+
+// ScreenAdHocWatchlist evaluates an unsaved temporary rule against stored assets in memory.
+func (s *Store) ScreenAdHocWatchlist(rule model.WatchlistRule, targetID int64, onlineOnly, hideIgnored bool, testStatus, q string) ([]model.WatchlistMatch, error) {
+	if rule.Name == "" {
+		rule.Name = "临时试跑条件"
+	}
+	if rule.Severity == "" {
+		rule.Severity = "info"
+	}
+	targets, err := s.ListTargets()
+	if err != nil {
+		return nil, err
+	}
+	targetNames := make(map[int64]string, len(targets))
+	for _, t := range targets {
+		targetNames[t.ID] = t.Name
+	}
+	assets, err := s.GetAssetsByTarget(targetID)
+	if err != nil {
+		return nil, err
+	}
+	lowQ := strings.ToLower(strings.TrimSpace(q))
+	matches := make([]model.WatchlistMatch, 0)
+	for _, a := range assets {
+		if a.IsExternalVPN || a.ServiceState == model.ServiceStateWildcard {
+			continue
+		}
+		if onlineOnly && !a.EffectiveOnline {
+			continue
+		}
+		if hideIgnored && a.Ignored {
+			continue
+		}
+		ok, ev := EvaluateWatchlistRule(rule, a)
+		if !ok {
+			continue
+		}
+		if testStatus != "" && testStatus != "all" {
+			if testStatus == "untested" && a.TestStatus != "" {
+				continue
+			} else if testStatus != "untested" && a.TestStatus != testStatus {
+				continue
+			}
+		}
+		if lowQ != "" && !strings.Contains(strings.ToLower(a.Host+" "+a.Title+" "+a.TechStack+" "+a.FaviconHash+" "+ev), lowQ) {
+			continue
+		}
+		matches = append(matches, model.WatchlistMatch{
+			RuleID:      0,
+			RuleName:    rule.Name,
+			Category:    rule.Category,
+			Severity:    rule.Severity,
+			TargetName:  targetNames[a.TargetID],
+			MatchSource: "passive",
+			Evidence:    ev,
+			Asset:       a,
+		})
+	}
+	return matches, nil
 }

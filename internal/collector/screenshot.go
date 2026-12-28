@@ -84,6 +84,7 @@ func CaptureScreenshot(ctx context.Context, targetURL string, outDir string, hos
 	if err := os.MkdirAll(outDir, 0o755); err != nil {
 		return "", err
 	}
+	// Rotate existing snapshot to *_prev.jpg before replacing so UI can show before/after diff.
 	baseName := screenshotBaseName(host)
 	tmpPNGName := baseName + ".tmp.png"
 	jpgName := baseName + ".jpg"
@@ -96,6 +97,7 @@ func CaptureScreenshot(ctx context.Context, targetURL string, outDir string, hos
 	if err != nil {
 		return "", err
 	}
+	absPrevJPG, _ := filepath.Abs(filepath.Join(outDir, baseName+"_prev.jpg"))
 	_ = os.Remove(absTmpPNG)
 	defer os.Remove(absTmpPNG)
 
@@ -155,6 +157,11 @@ func CaptureScreenshot(ctx context.Context, targetURL string, outDir string, hos
 	if decErr != nil {
 		return "", fmt.Errorf("解码临时截图失败: %w", decErr)
 	}
+	if absPrevJPG != "" {
+		if st, err := os.Stat(absJPG); err == nil && st.Size() > 0 {
+			_ = os.Rename(absJPG, absPrevJPG)
+		}
+	}
 	outF, err := os.Create(absJPG)
 	if err != nil {
 		return "", fmt.Errorf("创建快照文件失败: %w", err)
@@ -172,6 +179,15 @@ func CaptureScreenshot(ctx context.Context, targetURL string, outDir string, hos
 		_ = os.Remove(legacyPNGPath)
 	}
 	return "/screenshots/" + jpgName, nil
+}
+
+// PrevScreenshotPath returns the /screenshots/<base>_prev.jpg URL if a rotated previous snapshot exists on disk.
+func PrevScreenshotPath(outDir, host string) string {
+	prevName := screenshotBaseName(host) + "_prev.jpg"
+	if st, err := os.Stat(filepath.Join(outDir, prevName)); err == nil && st.Size() > 0 {
+		return "/screenshots/" + prevName
+	}
+	return ""
 }
 
 // isBlankPNG builds a quantized color histogram across a fine pixel grid to detect solid-color

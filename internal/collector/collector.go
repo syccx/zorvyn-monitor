@@ -595,7 +595,11 @@ func (c *Collector) fillHTTPAsset(ctx context.Context, a *model.Asset, resp *htt
 	}
 	if a.CNAME != "" || isSharedHost(a.Host) {
 		a.DanglingCNAME = CheckDanglingCNAME(a.CNAME, true, resp.StatusCode, bodyStr)
+		if strings.Contains(a.DanglingCNAME, "疑似未认领资源") {
+			a.RiskTags = model.AddTag(a.RiskTags, "takeover_verified")
+		}
 	}
+	a.PageClues = ExtractPageClues(bodyStr)
 	populateTLS(a, resp, hostHeader)
 
 	// Favicon: extract from HTML <link rel=...icon> or inline data URI before /favicon.ico fallback.

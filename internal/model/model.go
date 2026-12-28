@@ -52,6 +52,7 @@ type Target struct {
 	ID            int64      `json:"id"`
 	Name          string     `json:"name"`
 	RootDomain    string     `json:"root_domain"`
+	GroupName     string     `json:"group_name"`
 	Category      string     `json:"category"`  // general | edu
 	EduType       string     `json:"edu_type"`  // 大学/高校 | 中学 | 小学 | 幼儿园 | 教育厅/教育局 | 其他教育单位
 	EduVulns      int        `json:"edu_vulns"` // EDUSRC 参考记录数
@@ -92,6 +93,9 @@ type Asset struct {
 	Notes          string     `json:"notes"`
 	DanglingCNAME  string     `json:"dangling_cname"`
 	Screenshot     string     `json:"screenshot"`
+	PrevScreenshot string     `json:"prev_screenshot"`
+	PageClues      string     `json:"page_clues"`
+	UpdatedBy      string     `json:"updated_by"`
 	AssetTier      string     `json:"asset_tier"`    // core | edge
 	EdgeCategory   string     `json:"edge_category"` // 边缘资产分类
 	EdgeScore      int        `json:"edge_score"`    // 0-100 边缘关注度评分
@@ -191,6 +195,7 @@ type WatchlistRule struct {
 	BannerKeywords      string    `json:"banner_keywords"`
 	HostKeywords        string    `json:"host_keywords"`
 	Ports               string    `json:"ports"`
+	ExcludeKeywords     string    `json:"exclude_keywords"`
 	ProbePath           string    `json:"probe_path"`
 	ProbeStatusCodes    string    `json:"probe_status_codes"`
 	ProbeBodyKeywords   string    `json:"probe_body_keywords"`

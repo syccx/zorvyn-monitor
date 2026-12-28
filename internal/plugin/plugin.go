@@ -40,6 +40,8 @@ type Config struct {
 	EnableUARecheck     bool     `json:"enable_ua_recheck"`     // 非 200/疑似拦截响应使用浏览器 UA 自动复检一次（默认开启）
 	AutoScreenshot      bool     `json:"auto_screenshot"`       // 巡检后自动后台截取重点/高关注在线资产快照
 	DailyDigestHour     int      `json:"daily_digest_hour"`     // 0-23，-1 表示关闭
+	QuietHoursStart     int      `json:"quiet_hours_start"`     // 0-23，-1 表示关闭免打扰时段
+	QuietHoursEnd       int      `json:"quiet_hours_end"`       // 0-23，默认 8
 	DigestWebhookURL    string   `json:"digest_webhook_url"`    // 每日汇总日报 Webhook（企微群机器人 / 飞书 / 钉钉 / 通用）
 	DigestWebhookSecret string   `json:"digest_webhook_secret"` // 飞书/钉钉加签密钥（可选）
 	SourceProxy         string   `json:"source_proxy"`          // 海外被动源独立代理，如 http://127.0.0.1:7890（留空时海外源回退系统环境代理）

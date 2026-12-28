@@ -126,6 +126,74 @@ func (s *Server) handleCreateTarget(w http.ResponseWriter, r *http.Request) {
 	}{Target: t, WebhookSecretConfigured: hasSecret})
 }
 
+func (s *Server) handleBatchCreateTargets(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Text          string `json:"text"`
+		IntervalHours int    `json:"interval_hours"`
+		ExcludeList   string `json:"exclude_list"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, 400, "invalid JSON")
+		return
+	}
+	interval := body.IntervalHours
+	if interval <= 0 {
+		interval = 24
+	}
+	created := 0
+	skipped := 0
+	var errs []string
+	lines := strings.Split(body.Text, "\n")
+	if len(lines) > 200 {
+		lines = lines[:200]
+	}
+	for _, rawLine := range lines {
+		line := strings.TrimSpace(rawLine)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		parts := strings.FieldsFunc(line, func(r rune) bool { return r == ',' || r == '，' || r == '\t' })
+		var name, domainRaw, group string
+		if len(parts) == 1 {
+			domainRaw = strings.TrimSpace(parts[0])
+			name = domainRaw
+		} else {
+			name = strings.TrimSpace(parts[0])
+			domainRaw = strings.TrimSpace(parts[1])
+			if len(parts) >= 3 {
+				group = strings.TrimSpace(parts[2])
+			}
+		}
+		dom, err := store.ValidateRootDomain(domainRaw)
+		if err != nil {
+			errs = append(errs, domainRaw+": "+err.Error())
+			continue
+		}
+		if name == "" {
+			name = dom
+		}
+		cat := "general"
+		if strings.HasSuffix(dom, ".edu.cn") {
+			cat = "edu"
+		}
+		t := model.Target{
+			Name:          name,
+			RootDomain:    dom,
+			GroupName:     group,
+			Category:      cat,
+			ExcludeList:   strings.TrimSpace(body.ExcludeList),
+			IntervalHours: interval,
+			Enabled:       true,
+		}
+		if err := s.store.CreateTarget(&t); err != nil {
+			skipped++
+			continue
+		}
+		created++
+	}
+	writeJSON(w, 200, map[string]any{"created": created, "skipped": skipped, "errors": errs})
+}
+
 func (s *Server) handleUpdateTarget(w http.ResponseWriter, r *http.Request) {
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil {

@@ -85,12 +85,12 @@ func (s *Store) Close() error {
 	return err
 }
 
-const assetColumns = `id, target_id, host, ips, cname, txt_records, is_cdn, scheme, status_code, title, server, tech_stack, content_length, dom_hash, favicon_hash, cert_issuer, cert_sans, cert_issues, cert_not_after, online, starred, ignored, test_status, notes, dangling_cname, screenshot, first_seen_at, last_seen_at, miss_count, dormant, last_resolved_at, pending_title, pending_dom_hash, asset_tier, edge_category, edge_score, edge_reason, service_state, risk_tags, is_external_vpn, gateway_host, has_password, banner, manual_category, manual_tier, proxy_default, effective_online, sources`
+const assetColumns = `id, target_id, host, ips, cname, txt_records, is_cdn, scheme, status_code, title, server, tech_stack, content_length, dom_hash, favicon_hash, cert_issuer, cert_sans, cert_issues, cert_not_after, online, starred, ignored, test_status, notes, dangling_cname, screenshot, COALESCE(prev_screenshot,''), COALESCE(page_clues,''), COALESCE(updated_by,''), first_seen_at, last_seen_at, miss_count, dormant, last_resolved_at, pending_title, pending_dom_hash, asset_tier, edge_category, edge_score, edge_reason, service_state, risk_tags, is_external_vpn, gateway_host, has_password, banner, manual_category, manual_tier, proxy_default, effective_online, sources`
 
 func scanAssetRow(scanner interface{ Scan(dest ...any) error }) (model.Asset, error) {
 	var a model.Asset
 	var isCDN, online, starred, ignored, dormant, isExternalVPN, hasPassword, proxyDefault, effectiveOnline int
-	err := scanner.Scan(&a.ID, &a.TargetID, &a.Host, &a.IPs, &a.CNAME, &a.TXTRecords, &isCDN, &a.Scheme, &a.StatusCode, &a.Title, &a.Server, &a.TechStack, &a.ContentLength, &a.DOMHash, &a.FaviconHash, &a.CertIssuer, &a.CertSANs, &a.CertIssues, &a.CertNotAfter, &online, &starred, &ignored, &a.TestStatus, &a.Notes, &a.DanglingCNAME, &a.Screenshot, &a.FirstSeenAt, &a.LastSeenAt, &a.MissCount, &dormant, &a.LastResolvedAt, &a.PendingTitle, &a.PendingDOMHash, &a.AssetTier, &a.EdgeCategory, &a.EdgeScore, &a.EdgeReason, &a.ServiceState, &a.RiskTags, &isExternalVPN, &a.GatewayHost, &hasPassword, &a.Banner, &a.ManualCategory, &a.ManualTier, &proxyDefault, &effectiveOnline, &a.Sources)
+	err := scanner.Scan(&a.ID, &a.TargetID, &a.Host, &a.IPs, &a.CNAME, &a.TXTRecords, &isCDN, &a.Scheme, &a.StatusCode, &a.Title, &a.Server, &a.TechStack, &a.ContentLength, &a.DOMHash, &a.FaviconHash, &a.CertIssuer, &a.CertSANs, &a.CertIssues, &a.CertNotAfter, &online, &starred, &ignored, &a.TestStatus, &a.Notes, &a.DanglingCNAME, &a.Screenshot, &a.PrevScreenshot, &a.PageClues, &a.UpdatedBy, &a.FirstSeenAt, &a.LastSeenAt, &a.MissCount, &dormant, &a.LastResolvedAt, &a.PendingTitle, &a.PendingDOMHash, &a.AssetTier, &a.EdgeCategory, &a.EdgeScore, &a.EdgeReason, &a.ServiceState, &a.RiskTags, &isExternalVPN, &a.GatewayHost, &hasPassword, &a.Banner, &a.ManualCategory, &a.ManualTier, &proxyDefault, &effectiveOnline, &a.Sources)
 	a.IsCDN = isCDN == 1
 	a.Online = online == 1
 	a.Starred = starred == 1
@@ -230,6 +230,61 @@ type BatchAssetUpdate struct {
 	NotesMode  string  `json:"notes_mode"` // "replace" (default) | "append" | "clear"
 	Starred    *bool   `json:"starred"`
 	Ignored    *bool   `json:"ignored"`
+	Operator   string  `json:"-"`
+}
+
+// SetAssetUpdatedBy records who last mutated an asset's metadata (lightweight collaborator marker).
+func (s *Store) SetAssetUpdatedBy(id int64, operator string) {
+	op := strings.TrimSpace(operator)
+	if op == "" {
+		return
+	}
+	_, _ = s.wdb.Exec(`UPDATE assets SET updated_by = ? WHERE id = ?`, op, id)
+}
+
+// PivotAssets finds assets across all targets sharing an IP, CNAME, Favicon Hash, or TLS SAN.
+func (s *Store) PivotAssets(field, value string, limit int) ([]model.Asset, map[int64]string, error) {
+	val := strings.TrimSpace(value)
+	if val == "" {
+		return []model.Asset{}, map[int64]string{}, nil
+	}
+	if limit <= 0 || limit > 100 {
+		limit = 60
+	}
+	var rows *sql.Rows
+	var err error
+	likeVal := "%" + escapeLike(val) + "%"
+	switch field {
+	case "favicon":
+		rows, err = s.db.Query(`SELECT `+assetColumns+` FROM assets WHERE favicon_hash = ? ORDER BY effective_online DESC, starred DESC, host ASC LIMIT ?`, val, limit)
+	case "ip":
+		rows, err = s.db.Query(`SELECT `+assetColumns+` FROM assets WHERE ips = ? OR ips LIKE ? ESCAPE '\' ORDER BY effective_online DESC, starred DESC, host ASC LIMIT ?`, val, likeVal, limit)
+	case "cname":
+		rows, err = s.db.Query(`SELECT `+assetColumns+` FROM assets WHERE LOWER(cname) = LOWER(?) OR LOWER(cname) LIKE LOWER(?) ESCAPE '\' ORDER BY effective_online DESC, starred DESC, host ASC LIMIT ?`, val, likeVal, limit)
+	case "san":
+		rows, err = s.db.Query(`SELECT `+assetColumns+` FROM assets WHERE LOWER(cert_sans) LIKE LOWER(?) ESCAPE '\' ORDER BY effective_online DESC, starred DESC, host ASC LIMIT ?`, likeVal, limit)
+	default:
+		return nil, nil, fmt.Errorf("不支持的关联字段: %s", field)
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+	list := make([]model.Asset, 0)
+	for rows.Next() {
+		a, scanErr := scanAssetRow(rows)
+		if scanErr != nil {
+			return nil, nil, scanErr
+		}
+		list = append(list, a)
+	}
+	targetNames := map[int64]string{}
+	if ts, tErr := s.ListTargets(); tErr == nil {
+		for _, t := range ts {
+			targetNames[t.ID] = t.Name
+		}
+	}
+	return list, targetNames, rows.Err()
 }
 
 // BatchUpdateAssets applies metadata updates to up to 2,000 deduplicated asset IDs in a single transaction.
@@ -283,6 +338,10 @@ func (s *Store) BatchUpdateAssets(ids []int64, req BatchAssetUpdate) (int64, err
 			setClauses = append(setClauses, `notes = ?`)
 			args = append(args, strings.TrimSpace(*req.Notes))
 		}
+	}
+	if op := strings.TrimSpace(req.Operator); op != "" {
+		setClauses = append(setClauses, `updated_by = ?`)
+		args = append(args, op)
 	}
 	if len(setClauses) == 0 {
 		return 0, nil
@@ -395,13 +454,38 @@ func (s *Store) ToggleAssetStar(id int64) (bool, error) {
 }
 
 func (s *Store) UpdateAssetScreenshot(id int64, path string) error {
-	_, err := s.wdb.Exec(`UPDATE assets SET screenshot = ? WHERE id = ?`, path, id)
+	_, err := s.wdb.Exec(`
+		UPDATE assets SET
+			prev_screenshot = CASE WHEN screenshot != '' AND screenshot != ? THEN screenshot ELSE prev_screenshot END,
+			screenshot = ?
+		WHERE id = ?`, path, path, id)
 	return err
 }
 
+// UpdateAssetScreenshotWithPrev updates screenshot and explicitly records prevPath when rotated.
+func (s *Store) UpdateAssetScreenshotWithPrev(id int64, path, prevPath string) error {
+	if prevPath != "" {
+		_, err := s.wdb.Exec(`UPDATE assets SET prev_screenshot = ?, screenshot = ? WHERE id = ?`, prevPath, path, id)
+		return err
+	}
+	return s.UpdateAssetScreenshot(id, path)
+}
+
 func (s *Store) UpdateAssetScreenshotByHost(targetID int64, host, path string) error {
-	_, err := s.wdb.Exec(`UPDATE assets SET screenshot = ? WHERE target_id = ? AND host = ?`, path, targetID, host)
+	_, err := s.wdb.Exec(`
+		UPDATE assets SET
+			prev_screenshot = CASE WHEN screenshot != '' AND screenshot != ? THEN screenshot ELSE prev_screenshot END,
+			screenshot = ?
+		WHERE target_id = ? AND host = ?`, path, path, targetID, host)
 	return err
+}
+
+func (s *Store) UpdateAssetScreenshotByHostWithPrev(targetID int64, host, path, prevPath string) error {
+	if prevPath != "" {
+		_, err := s.wdb.Exec(`UPDATE assets SET prev_screenshot = ?, screenshot = ? WHERE target_id = ? AND host = ?`, prevPath, path, targetID, host)
+		return err
+	}
+	return s.UpdateAssetScreenshotByHost(targetID, host, path)
 }
 
 func (s *Store) UpsertAsset(a *model.Asset) error {
@@ -420,8 +504,8 @@ func (s *Store) UpsertAsset(a *model.Asset) error {
 		*a = l[0]
 	}
 	_, err := s.wdb.Exec(`
-		INSERT INTO assets (target_id, host, ips, cname, txt_records, is_cdn, scheme, status_code, title, server, tech_stack, content_length, dom_hash, favicon_hash, cert_issuer, cert_sans, cert_issues, cert_not_after, online, dangling_cname, first_seen_at, last_seen_at, asset_tier, edge_category, edge_score, edge_reason, service_state, risk_tags, is_external_vpn, gateway_host, has_password, banner, manual_category, manual_tier, proxy_default, effective_online, sources)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO assets (target_id, host, ips, cname, txt_records, is_cdn, scheme, status_code, title, server, tech_stack, content_length, dom_hash, favicon_hash, cert_issuer, cert_sans, cert_issues, cert_not_after, online, dangling_cname, first_seen_at, last_seen_at, asset_tier, edge_category, edge_score, edge_reason, service_state, risk_tags, is_external_vpn, gateway_host, has_password, banner, manual_category, manual_tier, proxy_default, effective_online, sources, page_clues)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(target_id, host) DO UPDATE SET
 			ips = CASE WHEN excluded.ips != '' THEN excluded.ips ELSE assets.ips END,
 			cname = excluded.cname,
@@ -456,7 +540,8 @@ func (s *Store) UpsertAsset(a *model.Asset) error {
 			effective_online = CASE WHEN assets.ignored = 1 THEN 0 ELSE excluded.effective_online END,
 			manual_category = CASE WHEN excluded.manual_category != '' OR assets.manual_category = '' THEN excluded.manual_category ELSE assets.manual_category END,
 			manual_tier = CASE WHEN excluded.manual_tier != '' OR assets.manual_tier = '' THEN excluded.manual_tier ELSE assets.manual_tier END,
-			sources = CASE WHEN excluded.sources != '' THEN excluded.sources ELSE assets.sources END
+			sources = CASE WHEN excluded.sources != '' THEN excluded.sources ELSE assets.sources END,
+			page_clues = CASE WHEN excluded.page_clues != '' THEN excluded.page_clues ELSE assets.page_clues END
 	`, assetInsertArgs(a)...)
 	return err
 }
@@ -528,8 +613,8 @@ func (s *Store) SaveScanBatch(targetID int64, assets []model.Asset, events []mod
 	}
 
 	assetStmt, err := tx.Prepare(`
-		INSERT INTO assets (target_id, host, ips, cname, txt_records, is_cdn, scheme, status_code, title, server, tech_stack, content_length, dom_hash, favicon_hash, cert_issuer, cert_sans, cert_issues, cert_not_after, online, dangling_cname, first_seen_at, last_seen_at, asset_tier, edge_category, edge_score, edge_reason, service_state, risk_tags, is_external_vpn, gateway_host, has_password, banner, manual_category, manual_tier, proxy_default, effective_online, sources, miss_count, dormant, last_resolved_at, pending_title, pending_dom_hash)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO assets (target_id, host, ips, cname, txt_records, is_cdn, scheme, status_code, title, server, tech_stack, content_length, dom_hash, favicon_hash, cert_issuer, cert_sans, cert_issues, cert_not_after, online, dangling_cname, first_seen_at, last_seen_at, asset_tier, edge_category, edge_score, edge_reason, service_state, risk_tags, is_external_vpn, gateway_host, has_password, banner, manual_category, manual_tier, proxy_default, effective_online, sources, page_clues, miss_count, dormant, last_resolved_at, pending_title, pending_dom_hash)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(target_id, host) DO UPDATE SET
 			ips = CASE WHEN excluded.ips != '' THEN excluded.ips ELSE assets.ips END, cname = excluded.cname, txt_records = excluded.txt_records,
 			is_cdn = excluded.is_cdn, scheme = excluded.scheme, status_code = excluded.status_code,
@@ -551,7 +636,8 @@ func (s *Store) SaveScanBatch(targetID int64, assets []model.Asset, events []mod
 			last_resolved_at = COALESCE(excluded.last_resolved_at, assets.last_resolved_at),
 			pending_title = excluded.pending_title,
 			pending_dom_hash = excluded.pending_dom_hash,
-			sources = CASE WHEN excluded.sources != '' THEN excluded.sources ELSE assets.sources END
+			sources = CASE WHEN excluded.sources != '' THEN excluded.sources ELSE assets.sources END,
+			page_clues = CASE WHEN excluded.page_clues != '' THEN excluded.page_clues ELSE assets.page_clues END
 	`)
 	if err != nil {
 		return err
@@ -613,6 +699,9 @@ func (s *Store) ResetTargetBaseline(targetID int64) (int64, error) {
 		return 0, err
 	}
 	if _, err := tx.Exec(`DELETE FROM watchlist_hits WHERE target_id = ?`, targetID); err != nil {
+		return 0, err
+	}
+	if _, err := tx.Exec(`DELETE FROM watchlist_probe_log WHERE target_id = ?`, targetID); err != nil {
 		return 0, err
 	}
 	return deleted, tx.Commit()
@@ -757,7 +846,7 @@ func assetInsertArgs(a *model.Asset) []any {
 		dbTimeOrNow(a.FirstSeenAt), dbTimeOrNow(a.LastSeenAt),
 		a.AssetTier, a.EdgeCategory, a.EdgeScore, a.EdgeReason,
 		a.ServiceState, a.RiskTags, boolToInt(a.IsExternalVPN), a.GatewayHost, boolToInt(a.HasPassword),
-		a.Banner, a.ManualCategory, a.ManualTier, boolToInt(a.ProxyDefault), boolToInt(a.EffectiveOnline), a.Sources,
+		a.Banner, a.ManualCategory, a.ManualTier, boolToInt(a.ProxyDefault), boolToInt(a.EffectiveOnline), a.Sources, a.PageClues,
 	}
 }
 

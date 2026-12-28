@@ -33,10 +33,16 @@ func init() {
 			takeoverRules = append(takeoverRules, r)
 		}
 	}
-	// Supplement with domestic cloud object storage rules
+	// Supplement with domestic & global cloud hosting takeover rules
 	takeoverRules = append(takeoverRules,
 		takeoverRule{Service: "Aliyun OSS", CNAMEs: []string{"oss-cn-"}, Fingerprint: "nosuchbucket", NXDomain: true, Vulnerable: true},
 		takeoverRule{Service: "Tencent COS", CNAMEs: []string{"myqcloud.com"}, Fingerprint: "nosuchbucket", NXDomain: true, Vulnerable: true},
+		takeoverRule{Service: "Huawei OBS", CNAMEs: []string{"obs.myhuaweicloud.com"}, Fingerprint: "nosuchbucket", NXDomain: true, Vulnerable: true},
+		takeoverRule{Service: "Qiniu Kodo", CNAMEs: []string{"clouddn.com", "qiniudns.com"}, Fingerprint: "no such domain", NXDomain: true, Vulnerable: true},
+		takeoverRule{Service: "Baidu BOS", CNAMEs: []string{"bcebos.com"}, Fingerprint: "nosuchbucket", NXDomain: true, Vulnerable: true},
+		takeoverRule{Service: "Vercel", CNAMEs: []string{"cname.vercel-dns.com", "vercel-dns.com"}, Fingerprint: "deployment not found", NXDomain: false, Vulnerable: true},
+		takeoverRule{Service: "Netlify", CNAMEs: []string{"netlify.app", "netlify.com"}, Fingerprint: "not found - request id", NXDomain: false, Vulnerable: true},
+		takeoverRule{Service: "Azure Blob", CNAMEs: []string{"blob.core.windows.net"}, Fingerprint: "the specified container does not exist", NXDomain: true, Vulnerable: true},
 	)
 }
 

@@ -1,7 +1,7 @@
 const { createApp, ref, computed, watch, nextTick, onMounted, onBeforeUnmount } = Vue;
 createApp({
   setup() {
-    const validTabs = ['overview', 'edu', 'events', 'assets', 'edge', 'watchlist', 'plugins'];
+    const validTabs = ['overview', 'triage', 'edu', 'events', 'assets', 'edge', 'watchlist', 'plugins'];
     // Restore view state from URL query so refresh / share links keep context
     const initParams = new URLSearchParams(window.location.search);
     const initTab = initParams.get('tab');
@@ -55,9 +55,26 @@ createApp({
 
     const digestEnabled = ref(true);
     const digestHourInput = ref(9);
+    const quietHoursEnabled = ref(false);
+    const quietStartInput = ref(23);
+    const quietEndInput = ref(8);
+    const operatorName = ref((typeof localStorage !== 'undefined' && localStorage.getItem('zorvyn_operator')) || '');
+    const overviewGroupFilter = ref('all');
+    const batchTargetModalOpen = ref(false);
+    const batchTargetText = ref('');
+    const batchTargetInterval = ref(24);
+    const batchTargetExclude = ref('mail,smtp,pop,imap,static,img,cdn');
+    const batchTargetWorking = ref(false);
+    const detailComparePrevShot = ref(false);
+    const pivotModalOpen = ref(false);
+    const pivotLoading = ref(false);
+    const pivotField = ref('');
+    const pivotValue = ref('');
+    const pivotResults = ref([]);
+    const pivotTargetNames = ref({});
     const showModal = ref(false);
     const editingTargetId = ref(0);
-    const form = ref({ name: '', root_domain: '', exclude_list: '', interval_hours: 24, webhook_url: '', webhook_secret: '', enabled: true });
+    const form = ref({ name: '', root_domain: '', group_name: '', exclude_list: '', interval_hours: 24, webhook_url: '', webhook_secret: '', enabled: true });
     const selectedAsset = ref(null);
     const selectedAssetEvents = ref([]);
     const assetEventsLoading = ref(false);
@@ -121,9 +138,20 @@ createApp({
       name: '', category: '通用组件', description: '', severity: 'warning',
       enabled: true, alert_on_match: true, match_mode: 'any',
       tech_keywords: '', title_keywords: '', favicon_hashes: '',
-      server_keywords: '', banner_keywords: '', host_keywords: '', ports: '',
+      server_keywords: '', banner_keywords: '', host_keywords: '', ports: '', exclude_keywords: '',
       probe_path: '', probe_status_codes: '200', probe_body_keywords: '', probe_header_keywords: ''
     });
+    const watchlistViewMode = ref('list'); // list | school
+    const expandedWlSchools = ref([]);
+    const wlAdHocOpen = ref(false);
+    const wlAdHocForm = ref({ tech_keywords: '', title_keywords: '', favicon_hashes: '', ports: '', exclude_keywords: '' });
+    const wlAdHocMatches = ref(null);
+    const wlAdHocLoading = ref(false);
+    const wlAllMatchesCache = ref([]);
+    const triageSelectedIdx = ref(0);
+    const triageNoteDraft = ref('');
+    const triageComparePrev = ref(false);
+    const triageWorking = ref(false);
     let wlPollTimer = null;
 
     const watchlistCategories = computed(() => {
@@ -184,6 +212,9 @@ createApp({
         const res = await apiJSON('/api/watchlist/scan?' + p.toString());
         watchlistMatches.value = Array.isArray(res.matches) ? res.matches : [];
         watchlistCounts.value = (res.counts && typeof res.counts === 'object') ? res.counts : {};
+        if (!watchlistSelectedRuleId.value && !watchlistQuery.value.trim() && watchlistOnlineOnly.value && watchlistHideIgnored.value) {
+          wlAllMatchesCache.value = watchlistMatches.value;
+        }
       } catch (e) {
         showToast('筛选通杀资产失败：' + e.message, true);
       } finally {
@@ -207,7 +238,7 @@ createApp({
         name: '', category: '通用组件', description: '', severity: 'warning',
         enabled: true, alert_on_match: true, match_mode: 'any',
         tech_keywords: '', title_keywords: '', favicon_hashes: '',
-        server_keywords: '', banner_keywords: '', host_keywords: '', ports: '',
+        server_keywords: '', banner_keywords: '', host_keywords: '', ports: '', exclude_keywords: '',
         probe_path: '', probe_status_codes: '200', probe_body_keywords: '', probe_header_keywords: ''
       };
       watchlistRuleModalOpen.value = true;
@@ -221,7 +252,7 @@ createApp({
         match_mode: r.match_mode || 'any',
         tech_keywords: r.tech_keywords || '', title_keywords: r.title_keywords || '',
         favicon_hashes: r.favicon_hashes || '', server_keywords: r.server_keywords || '',
-        banner_keywords: r.banner_keywords || '', host_keywords: r.host_keywords || '', ports: r.ports || '',
+        banner_keywords: r.banner_keywords || '', host_keywords: r.host_keywords || '', ports: r.ports || '', exclude_keywords: r.exclude_keywords || '',
         probe_path: r.probe_path || '', probe_status_codes: r.probe_status_codes || '',
         probe_body_keywords: r.probe_body_keywords || '', probe_header_keywords: r.probe_header_keywords || ''
       };
@@ -362,6 +393,355 @@ createApp({
       if (src === 'both') return 'bg-fuchsia-500/20 text-fuchsia-200 border-fuchsia-500/35';
       if (src === 'probe') return 'bg-sky-500/20 text-sky-200 border-sky-500/35';
       return 'bg-emerald-500/15 text-emerald-200 border-emerald-500/30';
+    }
+
+    const watchlistHitMapByAsset = computed(() => {
+      const m = {};
+      const src = wlAllMatchesCache.value.length ? wlAllMatchesCache.value : watchlistMatches.value;
+      for (const hit of src) {
+        const id = hit.asset && hit.asset.id;
+        if (!id) continue;
+        if (!m[id]) m[id] = [];
+        if (!m[id].some(x => x.rule_id === hit.rule_id)) {
+          m[id].push({ rule_id: hit.rule_id, rule_name: hit.rule_name, severity: hit.severity });
+        }
+      }
+      return m;
+    });
+    function watchlistHitsForAsset(a) {
+      if (!a || !a.id) return [];
+      return watchlistHitMapByAsset.value[a.id] || [];
+    }
+
+    const watchlistSchoolGroups = computed(() => {
+      const groups = {};
+      for (const m of watchlistMatches.value) {
+        const tid = m.asset.target_id;
+        if (!groups[tid]) {
+          groups[tid] = { target_id: tid, target_name: m.target_name || ('#' + tid), total: 0, critical: 0, tested: 0, items: [] };
+        }
+        groups[tid].total++;
+        if (m.severity === 'critical') groups[tid].critical++;
+        if (m.asset.test_status) groups[tid].tested++;
+        groups[tid].items.push(m);
+      }
+      return Object.values(groups).sort((a, b) => (b.critical - a.critical) || (b.total - a.total));
+    });
+    function toggleWlSchool(tid) {
+      const s = new Set(expandedWlSchools.value);
+      if (s.has(tid)) s.delete(tid); else s.add(tid);
+      expandedWlSchools.value = [...s];
+    }
+
+    async function deleteWatchlistHit(m) {
+      if (!m || !m.rule_id) return;
+      if (!confirm(`确认将「${m.asset.host}」从规则「${m.rule_name}」的核验记录中移除（标记误报）？`)) return;
+      try {
+        await apiJSON(`/api/watchlist/hits?rule_id=${m.rule_id}&target_id=${m.asset.target_id}&host=${encodeURIComponent(m.asset.host)}`, { method: 'DELETE' });
+        showToast('已清除该条核验记录');
+        await loadWatchlistAll();
+      } catch (e) {
+        showToast('清除失败：' + e.message, true);
+      }
+    }
+
+    async function runWatchlistAdHoc() {
+      wlAdHocLoading.value = true;
+      try {
+        const res = await apiJSON('/api/watchlist/ad-hoc', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            rule: { ...wlAdHocForm.value, match_mode: 'any', name: '临时试跑' },
+            target_id: selectedTargetId.value,
+            online_only: watchlistOnlineOnly.value,
+            hide_ignored: watchlistHideIgnored.value,
+            test_status: watchlistTestFilter.value,
+          }),
+        });
+        wlAdHocMatches.value = Array.isArray(res.matches) ? res.matches : [];
+        showToast(`临时试跑完成：命中 ${wlAdHocMatches.value.length} 条`);
+      } catch (e) {
+        showToast('临时试跑失败：' + e.message, true);
+      } finally {
+        wlAdHocLoading.value = false;
+      }
+    }
+
+    function saveAdHocAsRule() {
+      watchlistEditingId.value = 0;
+      watchlistForm.value = {
+        name: '', category: '自定义', description: '由临时试跑条件保存', severity: 'warning',
+        enabled: true, alert_on_match: true, match_mode: 'any',
+        tech_keywords: wlAdHocForm.value.tech_keywords || '',
+        title_keywords: wlAdHocForm.value.title_keywords || '',
+        favicon_hashes: wlAdHocForm.value.favicon_hashes || '',
+        server_keywords: '', banner_keywords: '', host_keywords: '',
+        ports: wlAdHocForm.value.ports || '',
+        exclude_keywords: wlAdHocForm.value.exclude_keywords || '',
+        probe_path: '', probe_status_codes: '200', probe_body_keywords: '', probe_header_keywords: ''
+      };
+      watchlistRuleModalOpen.value = true;
+    }
+
+    function exportWatchlistRulesJSON() {
+      window.location.href = '/api/watchlist/rules/export';
+      showToast('正在导出通杀规则 JSON...');
+    }
+
+    async function importWatchlistRulesFile(ev) {
+      const f = ev && ev.target && ev.target.files && ev.target.files[0];
+      if (!f) return;
+      try {
+        const text = await f.text();
+        const parsed = JSON.parse(text);
+        const res = await apiJSON('/api/watchlist/rules/import', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(parsed),
+        });
+        showToast(`规则导入成功：新增 ${res.added} 条，更新 ${res.updated} 条`);
+        await loadWatchlistAll();
+      } catch (e) {
+        showToast('导入失败：' + e.message, true);
+      } finally {
+        if (ev && ev.target) ev.target.value = '';
+      }
+    }
+
+    async function resetBuiltinWatchlistRules() {
+      if (!confirm('确认将所有内置通杀规则恢复为默认配置？（自定义规则不受影响）')) return;
+      try {
+        const res = await apiJSON('/api/watchlist/rules/reset-builtin', { method: 'POST' });
+        showToast(`已恢复 ${res.restored} 条内置规则`);
+        await loadWatchlistAll();
+      } catch (e) {
+        showToast('恢复失败：' + e.message, true);
+      }
+    }
+
+    async function startWatchlistSuiteProbe(severityFilter = 'critical') {
+      const scope = selectedTargetId.value > 0 ? `当前目标「${scopeLabel.value}」` : '全部已监控目标';
+      if (!confirm(`确认对${scope}启动「全套${severityFilter === 'critical' ? '高危' : '启用'}规则」增量只读路径核验？\n（12 小时内已核验主机自动跳过，仅 GET 请求，上限 200 资产/规则，总超时 5 分钟）`)) return;
+      try {
+        const st = await apiJSON('/api/watchlist/probe', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ rule_id: 0, target_id: selectedTargetId.value, limit: 200, severity_filter: severityFilter, force: false }),
+        });
+        watchlistProbeStatus.value = st;
+        showToast(`已启动全套体检：待测 ${st.total || 0} 项（已跳过近期已测 ${st.skipped || 0} 项）`);
+        await pollWatchlistProbeStatus();
+      } catch (e) {
+        showToast('启动全套体检失败：' + e.message, true);
+      }
+    }
+
+    function editOperatorName() {
+      const next = prompt('请输入操作人昵称（用于协作防撞车标记，留空清除）：', operatorName.value || '');
+      if (next === null) return;
+      const clean = next.trim().slice(0, 32);
+      operatorName.value = clean;
+      try {
+        if (clean) localStorage.setItem('zorvyn_operator', clean);
+        else localStorage.removeItem('zorvyn_operator');
+      } catch (_) {}
+      showToast(clean ? `操作人已设为：${clean}` : '已清除操作人标记');
+    }
+
+    function assetFullURL(a) {
+      if (!a) return '';
+      if (a.scheme === 'tcp' || a.service_state === 'banner') return a.host;
+      return `${a.scheme || 'https'}://${a.host}`;
+    }
+    function copySelectedURLs() {
+      const list = getSelectedAssets();
+      if (!list.length) return showToast('请先勾选资产', true);
+      const text = [...new Set(list.map(assetFullURL).filter(Boolean))].join('\n');
+      copyText(text, `已复制 ${list.length} 条 URL`);
+    }
+    function exportSelectedURLsTxt() {
+      const list = getSelectedAssets();
+      if (!list.length) return showToast('请先勾选资产', true);
+      const text = [...new Set(list.map(assetFullURL).filter(Boolean))].join('\n');
+      downloadFile(new Blob([text], { type: 'text/plain;charset=utf-8;' }), `zorvyn-urls-${new Date().toISOString().slice(0, 10)}.txt`);
+      showToast(`已导出 ${list.length} 条 URL (.txt)`);
+    }
+
+    async function openPivot(field, value) {
+      const val = String(value || '').trim();
+      if (!val) return;
+      pivotField.value = field;
+      pivotValue.value = val;
+      pivotModalOpen.value = true;
+      pivotLoading.value = true;
+      pivotResults.value = [];
+      try {
+        const res = await apiJSON(`/api/assets/pivot?field=${encodeURIComponent(field)}&value=${encodeURIComponent(val)}`);
+        pivotResults.value = Array.isArray(res.assets) ? res.assets : [];
+        pivotTargetNames.value = res.target_names || {};
+      } catch (e) {
+        showToast('关联查询失败：' + e.message, true);
+      } finally {
+        pivotLoading.value = false;
+      }
+    }
+
+    function findSameInWatchlist(a) {
+      if (!a) return;
+      selectedAsset.value = null;
+      wlAdHocOpen.value = true;
+      wlAdHocForm.value = {
+        tech_keywords: a.tech_stack || '',
+        title_keywords: a.favicon_hash ? '' : cleanTitle(a.title),
+        favicon_hashes: a.favicon_hash || '',
+        ports: '',
+        exclude_keywords: '',
+      };
+      activeTab.value = 'watchlist';
+      loadWatchlistRules().then(() => runWatchlistAdHoc());
+    }
+
+    function saveAssetAsWatchlistRule(a) {
+      if (!a) return;
+      watchlistEditingId.value = 0;
+      watchlistForm.value = {
+        name: cleanTitle(a.title) || a.host,
+        category: a.edge_category || '自定义',
+        description: `基于资产 ${a.host} 特征快速生成`,
+        severity: 'warning',
+        enabled: true, alert_on_match: true, match_mode: 'any',
+        tech_keywords: a.tech_stack || '',
+        title_keywords: cleanTitle(a.title) || '',
+        favicon_hashes: a.favicon_hash || '',
+        server_keywords: '', banner_keywords: '', host_keywords: '', ports: '', exclude_keywords: '',
+        probe_path: '', probe_status_codes: '200', probe_body_keywords: '', probe_header_keywords: ''
+      };
+      watchlistRuleModalOpen.value = true;
+    }
+
+    function parsePageClues(raw) {
+      if (!raw) return [];
+      return String(raw).split('\n').map(x => x.trim()).filter(Boolean);
+    }
+
+    const targetGroups = computed(() => {
+      const s = new Set(['all']);
+      for (const t of targets.value) if (t.group_name) s.add(t.group_name);
+      return [...s];
+    });
+    const filteredOverviewTargets = computed(() => {
+      if (overviewGroupFilter.value === 'all') return targets.value;
+      return targets.value.filter(t => t.group_name === overviewGroupFilter.value);
+    });
+    function applyExcludeTemplate() {
+      form.value.exclude_list = 'mail,smtp,pop,imap,static,img,cdn,assets';
+    }
+    function setIntervalPreset(h) {
+      form.value.interval_hours = h;
+    }
+    async function submitBatchTargets() {
+      if (!batchTargetText.value.trim() || batchTargetWorking.value) return;
+      batchTargetWorking.value = true;
+      try {
+        const res = await apiJSON('/api/targets/batch', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            text: batchTargetText.value,
+            interval_hours: Number(batchTargetInterval.value) || 24,
+            exclude_list: batchTargetExclude.value,
+          }),
+        });
+        batchTargetModalOpen.value = false;
+        batchTargetText.value = '';
+        await refreshAll({ silent: true });
+        showToast(`批量导入完成：新增 ${res.created} 个，跳过重复 ${res.skipped} 个${(res.errors && res.errors.length) ? '，异常 ' + res.errors.length + ' 条' : ''}`);
+      } catch (e) {
+        showToast('批量导入失败：' + e.message, true);
+      } finally {
+        batchTargetWorking.value = false;
+      }
+    }
+
+    const triageQueue = computed(() => {
+      const wlMap = watchlistHitMapByAsset.value;
+      const items = [];
+      for (const a of scopedAssets.value) {
+        if (a.ignored || a.is_external_vpn || a.service_state === 'wildcard') continue;
+        if (a.test_status === 'tested_safe' || a.test_status === 'tested_vuln') continue;
+        const wlHits = wlMap[a.id] || [];
+        let priority = 0;
+        let reason = '';
+        let tagCls = '';
+        if (wlHits.length > 0 && a.test_status === '') {
+          priority = 100 + wlHits.length;
+          reason = '通杀命中 · ' + wlHits[0].rule_name;
+          tagCls = 'bg-fuchsia-500/20 text-fuchsia-200 border-fuchsia-500/35';
+        } else if (a.test_status === 'retest') {
+          priority = 90;
+          reason = '已测资产变更 · 待复测';
+          tagCls = 'bg-amber-500/20 text-amber-200 border-amber-500/35';
+        } else if (a.effective_online && (a.asset_tier === 'edge' || a.has_password || (a.host || '').includes(':'))) {
+          priority = 65 + Math.round((a.edge_score || 0) / 5);
+          reason = a.edge_category || '高关注边缘资产';
+          tagCls = 'bg-orange-500/20 text-orange-200 border-orange-500/35';
+        } else if (a.dangling_cname || a.cert_issues) {
+          priority = 55;
+          reason = a.dangling_cname ? '悬空 CNAME 风险' : 'TLS 证书异常';
+          tagCls = 'bg-rose-500/20 text-rose-200 border-rose-500/35';
+        }
+        if (priority > 0) {
+          items.push({ asset: a, priority, reason, tagCls, wlHits });
+        }
+      }
+      items.sort((x, y) => (y.priority - x.priority) || ((y.asset.edge_score || 0) - (x.asset.edge_score || 0)) || x.asset.host.localeCompare(y.asset.host));
+      return items.slice(0, 200);
+    });
+    const triageActive = computed(() => {
+      if (!triageQueue.value.length) return null;
+      const idx = Math.min(Math.max(0, triageSelectedIdx.value), triageQueue.value.length - 1);
+      return triageQueue.value[idx];
+    });
+    watch(triageActive, (item) => {
+      triageNoteDraft.value = item ? (item.asset.notes || '') : '';
+      triageComparePrev.value = false;
+    });
+    function triageStep(delta) {
+      if (!triageQueue.value.length) return;
+      const n = triageQueue.value.length;
+      triageSelectedIdx.value = (triageSelectedIdx.value + delta + n) % n;
+    }
+    async function triageAct(action) {
+      const cur = triageActive.value;
+      if (!cur || triageWorking.value) return;
+      const a = cur.asset;
+      triageWorking.value = true;
+      try {
+        if (action === 'ignore') {
+          await toggleIgnore(a);
+        } else {
+          const payload = { test_status: action };
+          if (triageNoteDraft.value.trim() !== (a.notes || '').trim()) {
+            payload.notes = triageNoteDraft.value.trim();
+          }
+          await apiJSON(`/api/assets/${a.id}/test-status`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+          });
+          syncAssetInList({ id: a.id, test_status: action, ...(payload.notes !== undefined ? { notes: payload.notes } : {}), updated_by: operatorName.value || a.updated_by });
+          const label = action === 'tested_safe' ? '已标无漏洞' : (action === 'tested_vuln' ? '已标有发现' : '已标待复测');
+          showToast(`${a.host} ${label}`);
+        }
+        if (triageSelectedIdx.value >= triageQueue.value.length && triageQueue.value.length > 0) {
+          triageSelectedIdx.value = triageQueue.value.length - 1;
+        }
+      } catch (e) {
+        showToast('操作失败：' + e.message, true);
+      } finally {
+        triageWorking.value = false;
+      }
     }
 
     const capturingShot = computed(() => capturingAssetIds.value.length > 0);
@@ -515,7 +895,9 @@ createApp({
     const toastIsError = ref(false);
 
     async function apiJSON(url, options = {}) {
-      const res = await fetch(url, options);
+      const headers = new Headers(options.headers || {});
+      if (operatorName.value) headers.set('X-Zorvyn-Operator', operatorName.value);
+      const res = await fetch(url, { ...options, headers });
       let data = null;
       try { data = await res.json(); } catch (_) {}
       if (!res.ok) {
@@ -1056,6 +1438,7 @@ createApp({
 
     const navItems = computed(() => [
       { key: 'overview', label: '监控总览', badge: targets.value.length, svg: '<svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect width="7" height="7" x="3" y="3" rx="1"/><rect width="7" height="7" x="14" y="3" rx="1"/><rect width="7" height="7" x="14" y="14" rx="1"/><rect width="7" height="7" x="3" y="14" rx="1"/></svg>' },
+      { key: 'triage', label: '待测工作台', badge: triageQueue.value.length, svg: '<svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>' },
       { key: 'edu', label: 'EDU 教育资产', badge: eduTargets.value.length, svg: '<svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 10v6M2 10l10-5 10 5-10 5z"/><path d="M6 12v5c3 3 9 3 12 0v-5"/></svg>' },
       { key: 'events', label: '变动时间线', badge: scopedEvents24h.value, svg: '<svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z"/></svg>' },
       { key: 'assets', label: '多维资产台账', badge: kpiTotalAssets.value, svg: '<svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/></svg>' },
@@ -2163,6 +2546,9 @@ ${recentEvs.length ? recentEvs.map(ev => `<tr><td class="mono">${esc(formatShort
           if (!pluginCfg.value.plugin_overrides || typeof pluginCfg.value.plugin_overrides !== 'object') pluginCfg.value.plugin_overrides = {};
           digestEnabled.value = cfg.daily_digest_hour >= 0;
           digestHourInput.value = cfg.daily_digest_hour >= 0 ? cfg.daily_digest_hour : 9;
+          quietHoursEnabled.value = (cfg.quiet_hours_start !== undefined && cfg.quiet_hours_start >= 0);
+          quietStartInput.value = quietHoursEnabled.value ? cfg.quiet_hours_start : 23;
+          quietEndInput.value = (cfg.quiet_hours_end !== undefined && cfg.quiet_hours_end >= 0) ? cfg.quiet_hours_end : 8;
           markSettingsClean();
         }
         loadPluginsCatalog();
@@ -2374,6 +2760,8 @@ ${recentEvs.length ? recentEvs.map(ev => `<tr><td class="mono">${esc(formatShort
       savingSettings.value = true;
       try {
         pluginCfg.value.daily_digest_hour = digestEnabled.value ? Math.min(23, Math.max(0, Number(digestHourInput.value) || 0)) : -1;
+        pluginCfg.value.quiet_hours_start = quietHoursEnabled.value ? Math.min(23, Math.max(0, Number(quietStartInput.value) || 0)) : -1;
+        pluginCfg.value.quiet_hours_end = Math.min(23, Math.max(0, Number(quietEndInput.value) || 0));
         if (!pluginCfg.value.port_scan_level) pluginCfg.value.port_scan_level = 'standard';
         pluginCfg.value.port_scan_host_limit = Math.min(500, Math.max(10, Number(pluginCfg.value.port_scan_host_limit) || 120));
         pluginCfg.value.fofa_max_pages = Math.min(20, Math.max(1, Number(pluginCfg.value.fofa_max_pages) || 6));
@@ -2437,7 +2825,7 @@ ${recentEvs.length ? recentEvs.map(ev => `<tr><td class="mono">${esc(formatShort
 
     function openCreateModal() {
       editingTargetId.value = 0;
-      form.value = { name: '', root_domain: '', exclude_list: '', interval_hours: 24, webhook_url: '', webhook_secret: '', webhook_secret_configured: false, enabled: true };
+      form.value = { name: '', root_domain: '', group_name: '', exclude_list: '', interval_hours: 24, webhook_url: '', webhook_secret: '', webhook_secret_configured: false, enabled: true };
       showModal.value = true;
     }
 
@@ -2446,6 +2834,7 @@ ${recentEvs.length ? recentEvs.map(ev => `<tr><td class="mono">${esc(formatShort
       form.value = {
         name: t.name,
         root_domain: t.root_domain,
+        group_name: t.group_name || '',
         exclude_list: t.exclude_list || '',
         interval_hours: t.interval_hours || 24,
         webhook_url: t.webhook_url || '',
@@ -2574,7 +2963,7 @@ ${recentEvs.length ? recentEvs.map(ev => `<tr><td class="mono">${esc(formatShort
       if (!autoTimer) {
         autoTimer = setInterval(() => {
           if (!autoRefreshOn.value || document.hidden || isAnyScanning.value || loading.value) return;
-          if (selectedAsset.value || showModal.value || globalSearchOpen.value || briefingModalOpen.value || batchNotesModalOpen.value || watchlistRuleModalOpen.value) return;
+          if (selectedAsset.value || showModal.value || globalSearchOpen.value || briefingModalOpen.value || batchNotesModalOpen.value || watchlistRuleModalOpen.value || pivotModalOpen.value || batchTargetModalOpen.value) return;
           refreshAll({ silent: true });
         }, 15000);
       }
@@ -2693,20 +3082,31 @@ ${recentEvs.length ? recentEvs.map(ev => `<tr><td class="mono">${esc(formatShort
         if (briefingModalOpen.value) { briefingModalOpen.value = false; return; }
         if (batchNotesModalOpen.value) { batchNotesModalOpen.value = false; return; }
         if (watchlistRuleModalOpen.value) { watchlistRuleModalOpen.value = false; return; }
+        if (pivotModalOpen.value) { pivotModalOpen.value = false; return; }
+        if (batchTargetModalOpen.value) { batchTargetModalOpen.value = false; return; }
         if (selectedAsset.value) { selectedAsset.value = null; return; }
         if (showModal.value) { showModal.value = false; return; }
         if (showEduImportModal.value) { showEduImportModal.value = false; return; }
         return;
       }
       if (isTypingTarget(e.target) || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (activeTab.value === 'triage' && !selectedAsset.value && !showModal.value && !lightboxShot.value && !watchlistRuleModalOpen.value && !pivotModalOpen.value) {
+        const lk = e.key.toLowerCase();
+        if (lk === 'j' || e.key === 'ArrowDown') { e.preventDefault(); triageStep(1); return; }
+        if (lk === 'k' || e.key === 'ArrowUp') { e.preventDefault(); triageStep(-1); return; }
+        if (lk === 's') { e.preventDefault(); triageAct('tested_safe'); return; }
+        if (lk === 'v') { e.preventDefault(); triageAct('tested_vuln'); return; }
+        if (lk === 'r') { e.preventDefault(); triageAct('retest'); return; }
+        if (lk === 'i') { e.preventDefault(); triageAct('ignore'); return; }
+      }
       if (selectedAsset.value && !showModal.value && !lightboxShot.value) {
         if (e.key === 'ArrowRight') { e.preventDefault(); stepAsset(1); }
         if (e.key === 'ArrowLeft') { e.preventDefault(); stepAsset(-1); }
         return;
       }
-      // Number keys 1-7 switch tabs quickly when not typing
+      // Number keys 1-8 switch tabs quickly when not typing
       const num = Number(e.key);
-      if (num >= 1 && num <= 7 && !e.shiftKey) {
+      if (num >= 1 && num <= 8 && !e.shiftKey) {
         switchTab(validTabs[num - 1]);
       }
     }
@@ -2748,7 +3148,15 @@ ${recentEvs.length ? recentEvs.map(ev => `<tr><td class="mono">${esc(formatShort
       targets, targetNameMap, scans, scopedScans,
       kpiTotalAssets, kpiOnlineAssets, kpiRawOnlineAssets, kpiWebVPNCount, kpiIntranetCount, kpiLoginFormCount, kpiEdgeAssets,
       scopedAssets, scopedEvents, scopedEvents24h, overviewTopEdge,
-      pluginCfg, digestEnabled, digestHourInput, webhookEventOptions, webhookTypeList,
+      pluginCfg, digestEnabled, digestHourInput, quietHoursEnabled, quietStartInput, quietEndInput,
+      operatorName, editOperatorName, copySelectedURLs, exportSelectedURLsTxt,
+      overviewGroupFilter, targetGroups, filteredOverviewTargets, applyExcludeTemplate, setIntervalPreset,
+      batchTargetModalOpen, batchTargetText, batchTargetInterval, batchTargetExclude, batchTargetWorking, submitBatchTargets,
+      detailComparePrevShot, parsePageClues,
+      pivotModalOpen, pivotLoading, pivotField, pivotValue, pivotResults, pivotTargetNames, openPivot,
+      findSameInWatchlist, saveAssetAsWatchlistRule,
+      triageQueue, triageSelectedIdx, triageActive, triageNoteDraft, triageComparePrev, triageWorking, triageStep, triageAct,
+      webhookEventOptions, webhookTypeList,
       edgeMeta, riskTagOptions, serviceStateLabel, serviceStateBadge, serviceStateCount, tagLabel, displayTags,
       sourceRows, freeSourceRows, filteredSourceRows, filteredHealthRows, sourceSummaryStats, sourceStatusMeta, enabledPluginCountLabel, notifyChannelSummary,
       sourceHealth, scopedLatestSourceStats, parsePluginSummary, expandedScans, toggleScanExpand, refreshTargetsAndScans,
@@ -2778,6 +3186,9 @@ ${recentEvs.length ? recentEvs.map(ev => `<tr><td class="mono">${esc(formatShort
       selectedWatchlistRule, watchlistTotalHits, watchlistMatchAssetIds, isWatchlistAllSelected,
       toggleWatchlistSelectAll, loadWatchlistRules, loadWatchlistScan, loadWatchlistAll, selectWatchlistRule,
       openCreateWatchlistRule, openEditWatchlistRule, saveWatchlistRule, toggleWatchlistRuleFlag, deleteWatchlistRule,
+      watchlistViewMode, expandedWlSchools, toggleWlSchool, watchlistSchoolGroups, watchlistHitsForAsset,
+      wlAdHocOpen, wlAdHocForm, wlAdHocMatches, wlAdHocLoading, runWatchlistAdHoc, saveAdHocAsRule,
+      deleteWatchlistHit, exportWatchlistRulesJSON, importWatchlistRulesFile, resetBuiltinWatchlistRules, startWatchlistSuiteProbe,
       startWatchlistProbe, cancelWatchlistProbe, exportWatchlistCSV, wlSourceLabel, wlSourceBadge,
       briefingModalOpen, briefingLoading, briefingData, briefingError, openTargetBriefing, copyBriefing,
       ipGroups, techGroups, groupSearch, groupPage, groupTotalPages, activeGroups, pagedGroups, groupExpandLimit,

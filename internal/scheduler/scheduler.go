@@ -908,7 +908,10 @@ func (s *Scheduler) runTargetReserved(parentCtx context.Context, targetID int64)
 	}
 
 	if len(events) > 0 {
-		if pluginCfg.AIScanSummary {
+		quietDeferred := isInQuietHours(pluginCfg, now) && !hasCriticalEvent(events)
+		if quietDeferred {
+			log.Printf("[notify] 处于免打扰时段 (%02d:00-%02d:00)，%s 的 %d 条非高危变动已延迟至每日简报", pluginCfg.QuietHoursStart, pluginCfg.QuietHoursEnd, target.RootDomain, len(events))
+		} else if pluginCfg.AIScanSummary {
 			// After the scan the school gets one humanized summary (AI written when configured,
 			// rule based otherwise) instead of a flat list of raw events.
 			// Use parentCtx (scheduler lifecycle) so defer cancel() of this scan does not abort it.
@@ -1015,7 +1018,8 @@ func (s *Scheduler) autoCaptureSnapshots(ctx context.Context, targetID int64, ev
 			shotCtx, cancel := context.WithTimeout(ctx, 22*time.Second)
 			defer cancel()
 			if shotPath, err := collector.CaptureScreenshot(shotCtx, scheme+"://"+a.Host, "screenshots", a.Host); err == nil {
-				_ = s.store.UpdateAssetScreenshotByHost(targetID, a.Host, shotPath)
+				prevPath := collector.PrevScreenshotPath("screenshots", a.Host)
+				_ = s.store.UpdateAssetScreenshotByHostWithPrev(targetID, a.Host, shotPath, prevPath)
 			}
 		}(item)
 	}
@@ -1233,6 +1237,29 @@ func (s *Scheduler) applyServiceFlapGuard(targetID int64, prevAssets, currAssets
 
 func aAssetMissed(a *model.Asset) bool {
 	return !a.Online && a.IPs == ""
+}
+
+// isInQuietHours reports whether now falls inside the configured notification quiet hours.
+// Supports overnight ranges (e.g. 23 -> 8) and daytime ranges (e.g. 12 -> 14); start < 0 disables it.
+func isInQuietHours(cfg plugin.Config, now time.Time) bool {
+	start, end := cfg.QuietHoursStart, cfg.QuietHoursEnd
+	if start < 0 || start > 23 || end < 0 || end > 23 || start == end {
+		return false
+	}
+	h := now.Hour()
+	if start < end {
+		return h >= start && h < end
+	}
+	return h >= start || h < end
+}
+
+func hasCriticalEvent(events []model.AssetEvent) bool {
+	for _, ev := range events {
+		if ev.Severity == "critical" {
+			return true
+		}
+	}
+	return false
 }
 
 // buildWildcardZoneEvents reports the wildcard DNS zones seen in this round.

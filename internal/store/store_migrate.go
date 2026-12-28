@@ -130,6 +130,14 @@ func (s *Store) migrate() error {
 	);
 	CREATE INDEX IF NOT EXISTS idx_watchlist_hits_target ON watchlist_hits(target_id, host);
 
+	CREATE TABLE IF NOT EXISTS watchlist_probe_log (
+		rule_id INTEGER NOT NULL,
+		target_id INTEGER NOT NULL,
+		host TEXT NOT NULL,
+		probed_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+		PRIMARY KEY (rule_id, target_id, host)
+	);
+
 	CREATE INDEX IF NOT EXISTS idx_events_target_time ON asset_events(target_id, created_at DESC);
 	CREATE INDEX IF NOT EXISTS idx_events_target_id ON asset_events(target_id, id DESC);
 	CREATE INDEX IF NOT EXISTS idx_events_dedup ON asset_events(target_id, host, event_type, created_at DESC);
@@ -172,13 +180,20 @@ func (s *Store) migrate() error {
 			`proxy_default INTEGER DEFAULT 0`,
 			`effective_online INTEGER DEFAULT 0`,
 			`sources TEXT DEFAULT ''`,
+			`page_clues TEXT DEFAULT ''`,
+			`prev_screenshot TEXT DEFAULT ''`,
+			`updated_by TEXT DEFAULT ''`,
 		},
 		"targets": {
 			`category TEXT DEFAULT 'general'`,
+			`group_name TEXT DEFAULT ''`,
 			`edu_type TEXT DEFAULT ''`,
 			`edu_vulns INTEGER DEFAULT 0`,
 			`webhook_secret TEXT DEFAULT ''`,
 			`scan_seq INTEGER DEFAULT 0`,
+		},
+		"watchlist_rules": {
+			`exclude_keywords TEXT DEFAULT ''`,
 		},
 	}
 	for tbl, defs := range colsByTable {

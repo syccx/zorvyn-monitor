@@ -539,3 +539,47 @@ func TestBatchUpdateAssetsAndHotBackup(t *testing.T) {
 		t.Fatalf("backup file missing SQLite header")
 	}
 }
+
+func TestPivotPrevScreenshotOperatorAndGroup(t *testing.T) {
+	st, err := New(filepath.Join(t.TempDir(), "pivot.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	t1 := &model.Target{Name: "甲校", RootDomain: "alpha.edu.cn", GroupName: "重点组", Enabled: true}
+	t2 := &model.Target{Name: "乙校", RootDomain: "beta.edu.cn", GroupName: "重点组", Enabled: true}
+	if err := st.CreateTarget(t1); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CreateTarget(t2); err != nil {
+		t.Fatal(err)
+	}
+	gotT1, _ := st.GetTarget(t1.ID)
+	if gotT1.GroupName != "重点组" {
+		t.Fatalf("GroupName not persisted: %+v", gotT1)
+	}
+	_ = st.SaveScanBatch(t1.ID, []model.Asset{
+		{TargetID: t1.ID, Host: "a.alpha.edu.cn", IPs: "203.0.113.5", FaviconHash: "-777666", Online: true, EffectiveOnline: true, ServiceState: model.ServiceStateLive, PageClues: "api: /api/v1/login"},
+	}, nil, time.Now())
+	_ = st.SaveScanBatch(t2.ID, []model.Asset{
+		{TargetID: t2.ID, Host: "b.beta.edu.cn", IPs: "203.0.113.5", FaviconHash: "-777666", Online: true, EffectiveOnline: true, ServiceState: model.ServiceStateLive},
+	}, nil, time.Now())
+
+	pivoted, names, err := st.PivotAssets("favicon", "-777666", 20)
+	if err != nil || len(pivoted) != 2 || names[t1.ID] != "甲校" || names[t2.ID] != "乙校" {
+		t.Fatalf("PivotAssets favicon failed: len=%d names=%+v err=%v", len(pivoted), names, err)
+	}
+	if pivoted[0].PageClues != "api: /api/v1/login" && pivoted[1].PageClues != "api: /api/v1/login" {
+		t.Fatalf("PageClues not persisted: %+v", pivoted)
+	}
+
+	aid := pivoted[0].ID
+	_ = st.UpdateAssetScreenshot(aid, "/screenshots/old.jpg")
+	_ = st.UpdateAssetScreenshot(aid, "/screenshots/new.jpg")
+	st.SetAssetUpdatedBy(aid, "syccx")
+	aAfter, _ := st.GetAssetByID(aid)
+	if aAfter.Screenshot != "/screenshots/new.jpg" || aAfter.PrevScreenshot != "/screenshots/old.jpg" || aAfter.UpdatedBy != "syccx" {
+		t.Fatalf("unexpected screenshot/operator state: %+v", aAfter)
+	}
+}

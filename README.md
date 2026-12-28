@@ -117,10 +117,12 @@ go build -o zorvyn-monitor .
 - **长稳运行与安全加固**：全局巡检并发队列（上限 3，排队实时显示进度，支持卡片一键「停止」取消 `POST /api/targets/{id}/cancel`）；删除/重建基线时即时取消在途巡检、清理内存防抖状态并防止写回孤儿资产；`runTargetReserved` 顶层 panic recover 兜底；扫描后异步 AI 推送与自动快照使用调度器生命周期上下文不被误取消；`probeIPLimiter` 超过 8192 项自动回收空闲桶；`recent_scan_runs_json` 持久化最近 30 条巡检记录；每日自动清理 90 天前事件与 >1 小时未引用的孤立快照（`.png`/`.jpg`）；Basic Auth 按 IP 防爆破限流（10 分钟内失败 10 次锁定 5 分钟并返回 `429`，支持 `-trust-proxy` / `ZORVYN_TRUST_PROXY=1` 信任本机反代头）；内置 `-healthcheck` 与 `GET /api/health` 供 Docker 健康检查使用。
 - **已测资产变更自动待复测**：`tested_safe`（「已测·无漏洞」）资产发生实质内容/状态/上线/暴露变动时，自动翻转为 `retest`（「待复测」）并在事件摘要注明原因。
 - **带宽、存储与维护优化**：全局启用 `gzip` 响应压缩（跳过快照与备份流）；新截图自动转码为 `JPEG (quality 80)` 并清理旧 PNG（兼容历史 `.png` 与 `Cache-Control`）；新增单事务批量更新接口 `POST /api/assets/batch-update`（支持覆盖/追加/清空备注、星标、忽略与测试状态）；「生命周期与维护」支持 `VACUUM` 真实空间回收与 `GET /api/maintenance/backup` 一键导出 SQLite 一致性热备。
-- **通杀资产检测（通用组件排查与预警，对应 Issue #3）**：独立「通杀检测」模块，内置 14 条高校与政企高发组件规则（泛微、致远、用友、若依、JeecgBoot、Shiro、Nacos、Swagger、海康/大华、蓝凌/通达、WebLogic、教务系统、DevOps、运维面板），支持：
-  1. **存量秒查**：按指纹、标题、Favicon Hash、Server、Banner、域名、端口跨全库零发包筛选（支持 `OR`/`AND`）；
-  2. **轻量只读路径核验**：仅发送只读 `GET` 请求（内置 SSRF 防护与正文/响应头双特征校验，上限 200~300 资产），不发任何攻击载荷；
-  3. **巡检自动预警**：新上线或变更资产命中已启用规则时产生 `WATCHLIST_MATCH` 事件并去重推送（`/api/watchlist/rules`、`/api/watchlist/scan`、`/api/watchlist/probe`）。
+- **通杀资产检测 V2（通用组件排查与预警，对应 Issue #3）**：独立「通杀检测」模块，内置 14 条高校与政企高发组件规则（泛微、致远、用友、若依、JeecgBoot、Shiro、Nacos、Swagger、海康/大华、蓝凌/通达、WebLogic、教务系统、DevOps、运维面板），支持：
+  1. **存量秒查 & 临时试跑**：按指纹、标题、Favicon Hash、Server、Banner、域名、端口跨全库零发包筛选（支持 `OR`/`AND` 与 `exclude_keywords` 排除），支持未入库条件临时试跑及一键存为规则；
+  2. **多路径只读核验 & 软 404 防误报**：每条规则支持最多 5 个只读 `GET` 路径（命中即短路），跳过二进制响应，命中时自动用随机不存在路径做软 404 对照，支持「全套高危规则体检」（12h 增量去重、总超时 5 分钟）、单条「清误报」、按学校聚合视图及规则 JSON 导入/导出/恢复默认；
+  3. **巡检自动预警**：新上线或变更资产命中已启用规则时产生 `WATCHLIST_MATCH` 事件并按 `(rule, target, host)` 去重推送（`/api/watchlist/*`）。
+- **待测工作台与高效审核流**：新增独立「待测工作台」（快捷键 `2`）按「通杀新命中 → 变更待复测 → 高关注边缘/登录/非标端口 → 证书/接管风险」自动排队，支持键盘极速清零（`J`/`K` 切换、`S` 无漏洞、`V` 有发现、`R` 待复测、`I` 忽略）；台账/边缘/通杀批量栏支持一键**复制 URL** 与导出 **URL.txt**；资产详情支持 **IP / CNAME / Favicon 跨校横向关联**（`GET /api/assets/pivot`）、一键「查全库同款 / 存为规则」、**快照变更前后对比**（`_prev.jpg`）与只读**页面静态线索**（API 路径、OSS/COS/OBS 存储桶、`.js.map`）；云托管子域接管库新增华为 OBS、七牛、百度 BOS、Vercel、Netlify、Azure Blob。
+- **团队协作与告警降噪**：顶栏支持设置本地「操作人昵称」（`X-Zorvyn-Operator` 自动标记 `updated_by` 防撞车）；支持目标分组 `group_name`、巡检周期预设、常用排除模板与批量导入目标（`POST /api/targets/batch`）；新增「告警免打扰时段（Quiet Hours）」，静默时段内暂缓非 `critical` 即时推送（高危仍立即告警）。
 - **FOFA 自定义端点**：设置页支持配置 `fofa_url`（默认 `https://fofa.info`，兼容如 `fofa.icu` 等自定义端点）与 `fofa_max_pages`，并提供 `POST /api/fofa/test` 连通性验证（错误自动脱敏 API Key）。
 
 ### Docker 与 GitHub Actions 部署

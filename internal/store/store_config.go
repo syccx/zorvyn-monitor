@@ -25,6 +25,8 @@ func (s *Store) loadPluginConfigRaw() (string, plugin.Config) {
 		EnableUARecheck:     true,
 		AutoScreenshot:      true,
 		DailyDigestHour:     9,
+		QuietHoursStart:     -1,
+		QuietHoursEnd:       8,
 		WebhookMinSeverity:  "info",
 		DormantAfterMisses:  6,
 		AIScanSummary:       true,
@@ -60,6 +62,12 @@ func NormalizePluginConfig(raw string, cfg plugin.Config) plugin.Config {
 	}
 	if cfg.WebhookMinSeverity == "" {
 		cfg.WebhookMinSeverity = "info"
+	}
+	if cfg.QuietHoursStart < -1 || cfg.QuietHoursStart > 23 {
+		cfg.QuietHoursStart = -1
+	}
+	if cfg.QuietHoursEnd < 0 || cfg.QuietHoursEnd > 23 {
+		cfg.QuietHoursEnd = 8
 	}
 	if cfg.PassiveTimeoutSec <= 0 {
 		cfg.PassiveTimeoutSec = 30
@@ -265,8 +273,8 @@ func (s *Store) CreateTarget(t *model.Target) error {
 	}
 	now := time.Now()
 	res, err := s.wdb.Exec(
-		`INSERT INTO targets (name, root_domain, category, edu_type, edu_vulns, exclude_list, interval_hours, webhook_url, webhook_secret, enabled, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		t.Name, t.RootDomain, t.Category, t.EduType, t.EduVulns, t.ExcludeList, t.IntervalHours, t.WebhookURL, t.WebhookSecret, boolToInt(t.Enabled), dbTime(now),
+		`INSERT INTO targets (name, root_domain, group_name, category, edu_type, edu_vulns, exclude_list, interval_hours, webhook_url, webhook_secret, enabled, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		t.Name, t.RootDomain, strings.TrimSpace(t.GroupName), t.Category, t.EduType, t.EduVulns, t.ExcludeList, t.IntervalHours, t.WebhookURL, t.WebhookSecret, boolToInt(t.Enabled), dbTime(now),
 	)
 	if err != nil {
 		return err
@@ -278,7 +286,7 @@ func (s *Store) CreateTarget(t *model.Target) error {
 }
 
 func (s *Store) ListTargets() ([]model.Target, error) {
-	rows, err := s.db.Query(`SELECT id, name, root_domain, category, edu_type, edu_vulns, exclude_list, interval_hours, webhook_url, webhook_secret, enabled, last_scan_at, created_at FROM targets ORDER BY id DESC`)
+	rows, err := s.db.Query(`SELECT id, name, root_domain, COALESCE(group_name,''), category, edu_type, edu_vulns, exclude_list, interval_hours, webhook_url, webhook_secret, enabled, last_scan_at, created_at FROM targets ORDER BY id DESC`)
 	if err != nil {
 		return nil, err
 	}
@@ -288,7 +296,7 @@ func (s *Store) ListTargets() ([]model.Target, error) {
 	for rows.Next() {
 		var t model.Target
 		var enabled int
-		if err := rows.Scan(&t.ID, &t.Name, &t.RootDomain, &t.Category, &t.EduType, &t.EduVulns, &t.ExcludeList, &t.IntervalHours, &t.WebhookURL, &t.WebhookSecret, &enabled, &t.LastScanAt, &t.CreatedAt); err != nil {
+		if err := rows.Scan(&t.ID, &t.Name, &t.RootDomain, &t.GroupName, &t.Category, &t.EduType, &t.EduVulns, &t.ExcludeList, &t.IntervalHours, &t.WebhookURL, &t.WebhookSecret, &enabled, &t.LastScanAt, &t.CreatedAt); err != nil {
 			return nil, err
 		}
 		t.Enabled = enabled == 1
@@ -301,8 +309,8 @@ func (s *Store) GetTarget(id int64) (*model.Target, error) {
 	var t model.Target
 	var enabled int
 	err := s.db.QueryRow(
-		`SELECT id, name, root_domain, category, edu_type, edu_vulns, exclude_list, interval_hours, webhook_url, webhook_secret, enabled, last_scan_at, created_at FROM targets WHERE id = ?`, id,
-	).Scan(&t.ID, &t.Name, &t.RootDomain, &t.Category, &t.EduType, &t.EduVulns, &t.ExcludeList, &t.IntervalHours, &t.WebhookURL, &t.WebhookSecret, &enabled, &t.LastScanAt, &t.CreatedAt)
+		`SELECT id, name, root_domain, COALESCE(group_name,''), category, edu_type, edu_vulns, exclude_list, interval_hours, webhook_url, webhook_secret, enabled, last_scan_at, created_at FROM targets WHERE id = ?`, id,
+	).Scan(&t.ID, &t.Name, &t.RootDomain, &t.GroupName, &t.Category, &t.EduType, &t.EduVulns, &t.ExcludeList, &t.IntervalHours, &t.WebhookURL, &t.WebhookSecret, &enabled, &t.LastScanAt, &t.CreatedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -315,8 +323,8 @@ func (s *Store) UpdateTarget(t *model.Target) error {
 		t.IntervalHours = 24
 	}
 	_, err := s.wdb.Exec(
-		`UPDATE targets SET name = ?, exclude_list = ?, interval_hours = ?, webhook_url = ?, webhook_secret = ?, enabled = ? WHERE id = ?`,
-		t.Name, t.ExcludeList, t.IntervalHours, t.WebhookURL, t.WebhookSecret, boolToInt(t.Enabled), t.ID,
+		`UPDATE targets SET name = ?, group_name = ?, exclude_list = ?, interval_hours = ?, webhook_url = ?, webhook_secret = ?, enabled = ? WHERE id = ?`,
+		t.Name, strings.TrimSpace(t.GroupName), t.ExcludeList, t.IntervalHours, t.WebhookURL, t.WebhookSecret, boolToInt(t.Enabled), t.ID,
 	)
 	return err
 }
@@ -332,6 +340,7 @@ func (s *Store) DeleteTarget(id int64) error {
 		`DELETE FROM assets WHERE target_id = ?`,
 		`DELETE FROM seen_hosts WHERE target_id = ?`,
 		`DELETE FROM watchlist_hits WHERE target_id = ?`,
+		`DELETE FROM watchlist_probe_log WHERE target_id = ?`,
 		`DELETE FROM targets WHERE id = ?`,
 	} {
 		if _, err := tx.Exec(q, id); err != nil {

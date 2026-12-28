@@ -270,3 +270,20 @@ func TestEvaluateWatchlistForScanDedup(t *testing.T) {
 		t.Fatalf("expected 0 duplicate WATCHLIST_MATCH events on second scan, got %d", len(evs2))
 	}
 }
+
+func TestIsInQuietHours(t *testing.T) {
+	overnight := plugin.Config{QuietHoursStart: 23, QuietHoursEnd: 8}
+	if !isInQuietHours(overnight, time.Date(2026, 12, 28, 23, 30, 0, 0, time.Local)) {
+		t.Fatalf("23:30 should be in quiet hours 23..8")
+	}
+	if !isInQuietHours(overnight, time.Date(2026, 12, 28, 3, 0, 0, 0, time.Local)) {
+		t.Fatalf("03:00 should be in quiet hours 23..8")
+	}
+	if isInQuietHours(overnight, time.Date(2026, 12, 28, 10, 0, 0, 0, time.Local)) {
+		t.Fatalf("10:00 should not be in quiet hours 23..8")
+	}
+	off := plugin.Config{QuietHoursStart: -1, QuietHoursEnd: 8}
+	if isInQuietHours(off, time.Date(2026, 12, 28, 2, 0, 0, 0, time.Local)) {
+		t.Fatalf("disabled quiet hours must return false")
+	}
+}

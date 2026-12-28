@@ -110,6 +110,26 @@ func TestWatchlistRulesAndScreening(t *testing.T) {
 	if len(hitsAfter) != 0 {
 		t.Fatalf("expected watchlist_hits cleaned on DeleteTarget, got %d", len(hitsAfter))
 	}
+
+	// V2 checks: exclude_keywords, ad-hoc screening, import/export, reset builtin, single-hit delete.
+	custom.ExcludeKeywords = "维护中"
+	if ok, _ := EvaluateWatchlistRule(*custom, model.Asset{Host: "b.demo.edu.cn:8848", Title: "系统维护中", TechStack: "Spring-Boot,Nginx", FaviconHash: "-999888"}); ok {
+		t.Fatalf("expected exclude_keywords to suppress match")
+	}
+	added, updated, err := st2.ImportWatchlistRules([]model.WatchlistRule{
+		{Name: "测试自定义规则", Severity: "info", Enabled: true, TechKeywords: "spring"},
+		{Name: "导入的新规则", Severity: "warning", Enabled: true, TitleKeywords: "测试导入"},
+	})
+	if err != nil || added != 1 || updated != 1 {
+		t.Fatalf("ImportWatchlistRules got added=%d updated=%d err=%v", added, updated, err)
+	}
+	if _, err := st2.ResetBuiltinWatchlistRules(); err != nil {
+		t.Fatalf("ResetBuiltinWatchlistRules failed: %v", err)
+	}
+	gotReset, _ := st2.GetWatchlistRule(first.ID)
+	if gotReset.Description == "custom-desc" {
+		t.Fatalf("expected builtin rule description restored to default")
+	}
 	if err := st2.DeleteWatchlistRule(custom.ID); err != nil {
 		t.Fatal(err)
 	}

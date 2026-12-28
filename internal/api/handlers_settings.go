@@ -425,6 +425,7 @@ func (s *Server) handleCaptureScreenshot(w http.ResponseWriter, r *http.Request)
 		writeErr(w, 500, err.Error())
 		return
 	}
-	_ = s.store.UpdateAssetScreenshot(id, shotPath)
-	writeJSON(w, 200, map[string]string{"screenshot": shotPath})
+	prevPath := collector.PrevScreenshotPath("screenshots", asset.Host)
+	_ = s.store.UpdateAssetScreenshotWithPrev(id, shotPath, prevPath)
+	writeJSON(w, 200, map[string]string{"screenshot": shotPath, "prev_screenshot": prevPath})
 }

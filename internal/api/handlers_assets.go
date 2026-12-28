@@ -161,6 +161,30 @@ func parseInt64Default(s string, def int64) int64 {
 	return v
 }
 
+func operatorFromRequest(r *http.Request) string {
+	op := strings.TrimSpace(r.Header.Get("X-Zorvyn-Operator"))
+	runes := []rune(op)
+	if len(runes) > 32 {
+		op = string(runes[:32])
+	}
+	return op
+}
+
+func (s *Server) handlePivotAssets(w http.ResponseWriter, r *http.Request) {
+	field := strings.TrimSpace(r.URL.Query().Get("field"))
+	value := strings.TrimSpace(r.URL.Query().Get("value"))
+	if field == "" || value == "" {
+		writeErr(w, 400, "field and value are required")
+		return
+	}
+	list, names, err := s.store.PivotAssets(field, value, 100)
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]any{"assets": list, "target_names": names})
+}
+
 func (s *Server) handleToggleStar(w http.ResponseWriter, r *http.Request) {
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil {
@@ -176,6 +200,7 @@ func (s *Server) handleToggleStar(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, "internal database error")
 		return
 	}
+	s.store.SetAssetUpdatedBy(id, operatorFromRequest(r))
 	writeJSON(w, 200, map[string]bool{"starred": starred})
 }
 
@@ -194,6 +219,7 @@ func (s *Server) handleToggleIgnore(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, "internal database error")
 		return
 	}
+	s.store.SetAssetUpdatedBy(id, operatorFromRequest(r))
 	writeJSON(w, 200, map[string]bool{"ignored": ignored})
 }
 
@@ -218,6 +244,7 @@ func (s *Server) handleUpdateNotes(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, "internal database error")
 		return
 	}
+	s.store.SetAssetUpdatedBy(id, operatorFromRequest(r))
 	writeJSON(w, 200, map[string]string{"status": "saved"})
 }
 
@@ -253,6 +280,7 @@ func (s *Server) handleUpdateTestStatus(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, 500, "internal database error")
 		return
 	}
+	s.store.SetAssetUpdatedBy(id, operatorFromRequest(r))
 	writeJSON(w, 200, map[string]string{"test_status": body.TestStatus})
 }
 
@@ -293,6 +321,7 @@ func (s *Server) handleBatchUpdateAssets(w http.ResponseWriter, r *http.Request)
 		NotesMode:  body.NotesMode,
 		Starred:    body.Starred,
 		Ignored:    body.Ignored,
+		Operator:   operatorFromRequest(r),
 	})
 	if err != nil {
 		writeErr(w, 500, "internal database error")

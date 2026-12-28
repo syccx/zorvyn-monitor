@@ -24,6 +24,7 @@ type WatchlistProbeStatus struct {
 	Total      int    `json:"total"`
 	Checked    int    `json:"checked"`
 	Matched    int    `json:"matched"`
+	Skipped    int    `json:"skipped"`
 	StartedAt  string `json:"started_at,omitempty"`
 	FinishedAt string `json:"finished_at,omitempty"`
 	Error      string `json:"error,omitempty"`
@@ -47,22 +48,58 @@ func (s *Scheduler) CancelWatchlistProbe() bool {
 	return false
 }
 
-// StartWatchlistProbe runs a polite, read-only GET path verification across online non-ignored assets
-// (capped at 300 targets, concurrency 6) for the given watchlist rule.
-func (s *Scheduler) StartWatchlistProbe(ruleID, targetID int64, limit int) error {
-	rule, err := s.store.GetWatchlistRule(ruleID)
-	if err != nil {
-		return fmt.Errorf("规则不存在")
+// StartWatchlistProbe runs a polite, read-only GET path verification across online non-ignored assets.
+// When ruleID == 0, it audits ALL enabled rules that have probe_path (optionally filtered by severityFilter).
+// Already-probed (rule, target, host) pairs within 12h are skipped unless force == true.
+func (s *Scheduler) StartWatchlistProbe(ruleID, targetID int64, limit int, severityFilter string, force bool) error {
+	var selectedRules []model.WatchlistRule
+	labelName := ""
+	if ruleID > 0 {
+		rule, err := s.store.GetWatchlistRule(ruleID)
+		if err != nil {
+			return fmt.Errorf("规则不存在")
+		}
+		if strings.TrimSpace(rule.ProbePath) == "" {
+			return fmt.Errorf("该规则未配置只读探测路径")
+		}
+		if _, err := collector.ParseWatchlistProbePaths(rule.ProbePath); err != nil {
+			return err
+		}
+		if strings.TrimSpace(rule.ProbeBodyKeywords) == "" && strings.TrimSpace(rule.ProbeHeaderKeywords) == "" {
+			return fmt.Errorf("该规则未配置正文或响应头特征词")
+		}
+		selectedRules = append(selectedRules, *rule)
+		labelName = rule.Name
+	} else {
+		all, err := s.store.ListWatchlistRules()
+		if err != nil {
+			return err
+		}
+		for _, r := range all {
+			if !r.Enabled || strings.TrimSpace(r.ProbePath) == "" {
+				continue
+			}
+			if severityFilter != "" && severityFilter != "all" && r.Severity != severityFilter {
+				continue
+			}
+			if strings.TrimSpace(r.ProbeBodyKeywords) == "" && strings.TrimSpace(r.ProbeHeaderKeywords) == "" {
+				continue
+			}
+			if _, err := collector.ParseWatchlistProbePaths(r.ProbePath); err != nil {
+				continue
+			}
+			selectedRules = append(selectedRules, r)
+		}
+		if len(selectedRules) == 0 {
+			return fmt.Errorf("没有符合条件的可探测通杀规则")
+		}
+		if severityFilter == "critical" {
+			labelName = fmt.Sprintf("全套高危规则体检 (%d 条)", len(selectedRules))
+		} else {
+			labelName = fmt.Sprintf("全套启用规则体检 (%d 条)", len(selectedRules))
+		}
 	}
-	if strings.TrimSpace(rule.ProbePath) == "" {
-		return fmt.Errorf("该规则未配置只读探测路径")
-	}
-	if _, err := collector.ValidateWatchlistProbePath(rule.ProbePath); err != nil {
-		return err
-	}
-	if strings.TrimSpace(rule.ProbeBodyKeywords) == "" && strings.TrimSpace(rule.ProbeHeaderKeywords) == "" {
-		return fmt.Errorf("该规则未配置正文或响应头特征词")
-	}
+
 	if limit <= 0 || limit > 300 {
 		limit = 200
 	}
@@ -94,6 +131,27 @@ func (s *Scheduler) StartWatchlistProbe(ruleID, targetID int64, limit int) error
 		candidates = candidates[:limit]
 	}
 
+	type probeTask struct {
+		rule  model.WatchlistRule
+		asset model.Asset
+	}
+	var tasks []probeTask
+	skipped := 0
+	since := time.Now().Add(-12 * time.Hour)
+	for _, r := range selectedRules {
+		var recent map[string]bool
+		if !force {
+			recent, _ = s.store.ListRecentlyProbedHosts(r.ID, targetID, since)
+		}
+		for _, a := range candidates {
+			if !force && recent != nil && recent[fmt.Sprintf("%d|%s", a.TargetID, a.Host)] {
+				skipped++
+				continue
+			}
+			tasks = append(tasks, probeTask{rule: r, asset: a})
+		}
+	}
+
 	s.wlMu.Lock()
 	if s.wlStatus.Running {
 		s.wlMu.Unlock()
@@ -103,14 +161,15 @@ func (s *Scheduler) StartWatchlistProbe(ruleID, targetID int64, limit int) error
 	if parentCtx == nil {
 		parentCtx = context.Background()
 	}
-	ctx, cancel := context.WithCancel(parentCtx)
+	ctx, cancel := context.WithTimeout(parentCtx, 5*time.Minute)
 	s.wlCancel = cancel
 	s.wlStatus = WatchlistProbeStatus{
 		Running:   true,
-		RuleID:    rule.ID,
-		RuleName:  rule.Name,
+		RuleID:    ruleID,
+		RuleName:  labelName,
 		TargetID:  targetID,
-		Total:     len(candidates),
+		Total:     len(tasks),
+		Skipped:   skipped,
 		StartedAt: time.Now().Format("15:04:05"),
 	}
 	s.wlMu.Unlock()
@@ -127,38 +186,41 @@ func (s *Scheduler) StartWatchlistProbe(ruleID, targetID int64, limit int) error
 		var wg sync.WaitGroup
 		var hitMu sync.Mutex
 		var hits []store.WatchlistHitRecord
+		probedByRuleTarget := make(map[string][]string)
 
 	loop:
-		for _, item := range candidates {
+		for _, tk := range tasks {
 			select {
 			case <-ctx.Done():
 				break loop
 			case sem <- struct{}{}:
 			}
 			wg.Add(1)
-			go func(a model.Asset) {
+			go func(task probeTask) {
 				defer wg.Done()
 				defer func() { <-sem }()
-				ok, ev, pErr := col.ProbeWatchlistAsset(ctx, a, *rule)
+				ok, ev, pErr := col.ProbeWatchlistAsset(ctx, task.asset, task.rule)
 				cVal := checked.Add(1)
+				hitMu.Lock()
+				pk := fmt.Sprintf("%d|%d", task.rule.ID, task.asset.TargetID)
+				probedByRuleTarget[pk] = append(probedByRuleTarget[pk], task.asset.Host)
 				if pErr == nil && ok {
 					matched.Add(1)
-					hitMu.Lock()
 					hits = append(hits, store.WatchlistHitRecord{
-						RuleID:      rule.ID,
-						TargetID:    a.TargetID,
-						Host:        a.Host,
+						RuleID:      task.rule.ID,
+						TargetID:    task.asset.TargetID,
+						Host:        task.asset.Host,
 						MatchSource: "probe",
 						Evidence:    ev,
 						MatchedAt:   time.Now().UTC(),
 					})
-					hitMu.Unlock()
 				}
+				hitMu.Unlock()
 				s.wlMu.Lock()
 				s.wlStatus.Checked = int(cVal)
 				s.wlStatus.Matched = int(matched.Load())
 				s.wlMu.Unlock()
-			}(item)
+			}(tk)
 		}
 		wg.Wait()
 
@@ -169,6 +231,14 @@ func (s *Scheduler) StartWatchlistProbe(ruleID, targetID int64, limit int) error
 				log.Printf("[watchlist] upsert probe hits failed: %v", err)
 			}
 		}
+		for pk, hosts := range probedByRuleTarget {
+			var rid, tid int64
+			_, _ = fmt.Sscanf(pk, "%d|%d", &rid, &tid)
+			if rid > 0 {
+				_ = s.store.RecordWatchlistProbed(rid, tid, hosts)
+			}
+		}
+
 		s.wlMu.Lock()
 		s.wlStatus.Running = false
 		s.wlStatus.Checked = int(checked.Load())
@@ -177,7 +247,7 @@ func (s *Scheduler) StartWatchlistProbe(ruleID, targetID int64, limit int) error
 		s.wlStatus.Error = saveErr
 		s.wlCancel = nil
 		s.wlMu.Unlock()
-		log.Printf("[watchlist] probe done rule=%q checked=%d/%d matched=%d", rule.Name, checked.Load(), len(candidates), matched.Load())
+		log.Printf("[watchlist] probe done %q checked=%d/%d skipped=%d matched=%d", labelName, checked.Load(), len(tasks), skipped, matched.Load())
 	}()
 	return nil
 }
