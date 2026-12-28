@@ -110,7 +110,12 @@ func (s *Scheduler) StartWatchlistProbe(ruleID, targetID int64, limit int, sever
 	}
 	candidates := make([]model.Asset, 0, len(assets))
 	for _, a := range assets {
-		if !a.Online || !a.EffectiveOnline || a.Ignored || a.IsExternalVPN || a.ServiceState == model.ServiceStateWildcard || a.ServiceState == model.ServiceStateBanner {
+		if !a.Online || !a.EffectiveOnline || a.Ignored || a.IsExternalVPN {
+			continue
+		}
+		switch a.ServiceState {
+		case model.ServiceStateWildcard, model.ServiceStateBanner, model.ServiceStateBlock,
+			model.ServiceStateSoft404, model.ServiceStateProxyDefault, model.ServiceStateUnconfigured, model.ServiceStateError:
 			continue
 		}
 		candidates = append(candidates, a)
@@ -131,6 +136,7 @@ func (s *Scheduler) StartWatchlistProbe(ruleID, targetID int64, limit int, sever
 		candidates = candidates[:limit]
 	}
 
+	existingHits, _ := s.store.ListWatchlistHits(0, targetID)
 	type probeTask struct {
 		rule  model.WatchlistRule
 		asset model.Asset
@@ -144,6 +150,11 @@ func (s *Scheduler) StartWatchlistProbe(ruleID, targetID int64, limit int, sever
 			recent, _ = s.store.ListRecentlyProbedHosts(r.ID, targetID, since)
 		}
 		for _, a := range candidates {
+			hKey := fmt.Sprintf("%d|%d|%s", r.ID, a.TargetID, a.Host)
+			if rec, ok := existingHits[hKey]; ok && rec.Suppressed {
+				skipped++
+				continue
+			}
 			if !force && recent != nil && recent[fmt.Sprintf("%d|%s", a.TargetID, a.Host)] {
 				skipped++
 				continue
@@ -188,6 +199,32 @@ func (s *Scheduler) StartWatchlistProbe(ruleID, targetID int64, limit int, sever
 		var hits []store.WatchlistHitRecord
 		probedByRuleTarget := make(map[string][]string)
 
+		// Per-run host-level baseline cache so multiple rules share a single random-path probe per host.
+		type baselineEntry struct {
+			once sync.Once
+			bl   *collector.WatchlistBaseline
+		}
+		var blMu sync.Mutex
+		blCache := make(map[string]*baselineEntry)
+		getBaseline := func(a model.Asset) *collector.WatchlistBaseline {
+			key := strings.ToLower(a.Scheme) + "://" + strings.ToLower(a.Host)
+			blMu.Lock()
+			entry, ok := blCache[key]
+			if !ok {
+				entry = &baselineEntry{}
+				blCache[key] = entry
+			}
+			blMu.Unlock()
+			entry.once.Do(func() {
+				bl, _ := col.FetchWatchlistBaseline(ctx, a)
+				if bl == nil {
+					bl = &collector.WatchlistBaseline{}
+				}
+				entry.bl = bl
+			})
+			return entry.bl
+		}
+
 	loop:
 		for _, tk := range tasks {
 			select {
@@ -199,7 +236,8 @@ func (s *Scheduler) StartWatchlistProbe(ruleID, targetID int64, limit int, sever
 			go func(task probeTask) {
 				defer wg.Done()
 				defer func() { <-sem }()
-				ok, ev, pErr := col.ProbeWatchlistAsset(ctx, task.asset, task.rule)
+				bl := getBaseline(task.asset)
+				ok, ev, detail, pErr := col.ProbeWatchlistAssetWithBaseline(ctx, task.asset, task.rule, bl)
 				cVal := checked.Add(1)
 				hitMu.Lock()
 				pk := fmt.Sprintf("%d|%d", task.rule.ID, task.asset.TargetID)
@@ -207,12 +245,13 @@ func (s *Scheduler) StartWatchlistProbe(ruleID, targetID int64, limit int, sever
 				if pErr == nil && ok {
 					matched.Add(1)
 					hits = append(hits, store.WatchlistHitRecord{
-						RuleID:      task.rule.ID,
-						TargetID:    task.asset.TargetID,
-						Host:        task.asset.Host,
-						MatchSource: "probe",
-						Evidence:    ev,
-						MatchedAt:   time.Now().UTC(),
+						RuleID:         task.rule.ID,
+						TargetID:       task.asset.TargetID,
+						Host:           task.asset.Host,
+						MatchSource:    "probe",
+						Evidence:       ev,
+						EvidenceDetail: detail,
+						MatchedAt:      time.Now().UTC(),
 					})
 				}
 				hitMu.Unlock()
@@ -277,11 +316,14 @@ func (s *Scheduler) evaluateWatchlistForScan(targetID int64, currAssets []model.
 			if !a.EffectiveOnline || a.Ignored || a.IsExternalVPN || a.ServiceState == model.ServiceStateWildcard {
 				continue
 			}
-			ok, ev := store.EvaluateWatchlistRule(r, a)
+			ok, ev, conf := store.EvaluateWatchlistRuleWithConfidence(r, a)
 			if !ok {
 				continue
 			}
 			key := fmt.Sprintf("%d|%d|%s", r.ID, targetID, a.Host)
+			if prev, seen := existing[key]; seen && prev.Suppressed {
+				continue
+			}
 			hits = append(hits, store.WatchlistHitRecord{
 				RuleID:      r.ID,
 				TargetID:    targetID,
@@ -291,6 +333,10 @@ func (s *Scheduler) evaluateWatchlistForScan(targetID int64, currAssets []model.
 				MatchedAt:   now,
 			})
 			if _, seen := existing[key]; seen {
+				continue
+			}
+			// Suppress noisy push alerts on low-confidence guesses (e.g. bare hostname/port only).
+			if conf == "low" {
 				continue
 			}
 			events = append(events, model.AssetEvent{

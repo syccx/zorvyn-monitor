@@ -1621,6 +1621,18 @@
                     <input type="checkbox" v-model="watchlistHideIgnored" @change="loadWatchlistScan" class="cursor-pointer" />
                     <span>隐忽略</span>
                   </label>
+                  <select v-model="watchlistConfidenceFilter" @change="loadWatchlistScan" aria-label="筛选置信度" class="filter-select px-2.5 py-1.5 text-xs rounded-lg bg-black/40 border border-white/10 text-zinc-200 cursor-pointer">
+                    <option value="all">全部置信</option>
+                    <option value="high">高置信</option>
+                    <option value="medium_up">中+高置信</option>
+                    <option value="medium">仅中置信</option>
+                    <option value="low">仅低置信</option>
+                  </select>
+                  <button v-if="watchlistSuppressedCount > 0 || watchlistShowSuppressed" @click="watchlistShowSuppressed = !watchlistShowSuppressed; loadWatchlistScan()"
+                    :class="watchlistShowSuppressed ? 'bg-rose-500/20 border-rose-500/40 text-rose-200' : 'bg-black/40 border-white/[0.08] text-zinc-400 hover:text-zinc-200'"
+                    class="px-2.5 py-1.5 text-xs rounded-lg border cursor-pointer transition whitespace-nowrap">
+                    {{ watchlistShowSuppressed ? '返回命中' : '误报库 (' + watchlistSuppressedCount + ')' }}
+                  </button>
                   <div class="inline-flex rounded-lg bg-black/40 border border-white/10 p-0.5 text-xs">
                     <button @click="watchlistViewMode = 'list'" :class="watchlistViewMode === 'list' ? 'bg-white/[0.12] text-white' : 'text-zinc-400'" class="px-2 py-1 rounded-md cursor-pointer">明细</button>
                     <button @click="watchlistViewMode = 'school'" :class="watchlistViewMode === 'school' ? 'bg-white/[0.12] text-white' : 'text-zinc-400'" class="px-2 py-1 rounded-md cursor-pointer">按学校</button>
@@ -1700,23 +1712,30 @@
                       </td>
                       <td class="px-2.5 py-2.5 text-xs min-w-0">
                         <div v-if="selectedWatchlistRule" class="flex items-center gap-1.5 min-w-0">
+                          <span :class="wlConfidenceBadge(m.confidence)" class="px-1.5 py-0.5 rounded border text-[10px] shrink-0">{{ wlConfidenceLabel(m.confidence) }}</span>
                           <span :class="wlSourceBadge(m.match_source)" class="px-1.5 py-0.5 rounded border text-[10px] shrink-0">{{ wlSourceLabel(m.match_source) }}</span>
                           <span class="text-zinc-300 truncate min-w-0" :title="m.evidence">{{ m.evidence }}</span>
+                          <button v-if="m.evidence_detail" @click.stop="wlEvidenceModalItem = m" class="px-1.5 py-0.5 rounded bg-sky-500/15 hover:bg-sky-500/25 text-sky-200 border border-sky-500/30 text-[10px] cursor-pointer shrink-0">证据</button>
                         </div>
                         <template v-else>
                           <div class="flex items-center gap-1.5 min-w-0">
                             <span :class="badgeClass(m.severity)" class="px-1.5 py-0.5 rounded text-[10px] font-mono uppercase shrink-0">{{ m.severity }}</span>
                             <span class="text-zinc-100 font-medium truncate min-w-0" :title="m.rule_name">{{ m.rule_name }}</span>
-                            <span :class="wlSourceBadge(m.match_source)" class="px-1.5 py-0.5 rounded border text-[10px] shrink-0">{{ wlSourceLabel(m.match_source) }}</span>
+                            <span :class="wlConfidenceBadge(m.confidence)" class="px-1.5 py-0.5 rounded border text-[10px] shrink-0">{{ wlConfidenceLabel(m.confidence) }}</span>
                           </div>
-                          <div class="text-[11px] text-zinc-400 mt-0.5 truncate" :title="m.evidence">{{ m.evidence }}</div>
+                          <div class="flex items-center gap-1.5 mt-0.5 min-w-0">
+                            <span :class="wlSourceBadge(m.match_source)" class="px-1 py-0 rounded border text-[10px] shrink-0">{{ wlSourceLabel(m.match_source) }}</span>
+                            <span class="text-[11px] text-zinc-400 truncate min-w-0" :title="m.evidence">{{ m.evidence }}</span>
+                            <button v-if="m.evidence_detail" @click.stop="wlEvidenceModalItem = m" class="px-1.5 py-0 rounded bg-sky-500/15 hover:bg-sky-500/25 text-sky-200 border border-sky-500/30 text-[10px] cursor-pointer shrink-0">证据</button>
+                          </div>
                         </template>
                       </td>
                       <td class="px-2.5 py-2.5 text-xs">
                         <div class="flex flex-col items-start gap-1" @click.stop>
                           <span v-if="m.asset.test_status" :class="testStatusMeta(m.asset.test_status).cls" class="px-2 py-0.5 rounded-full text-[11px] border whitespace-nowrap">{{ testStatusMeta(m.asset.test_status).label }}</span>
                           <span v-else class="text-zinc-500 whitespace-nowrap">未测试</span>
-                          <button v-if="m.match_source === 'probe' || m.match_source === 'both'" @click="deleteWatchlistHit(m)" title="清除此条路径核验记录（误报）" class="text-[11px] text-rose-400/80 hover:text-rose-300 cursor-pointer whitespace-nowrap">清误报</button>
+                          <button v-if="watchlistShowSuppressed || m.suppressed" @click="suppressWatchlistHit(m, false)" title="恢复该条命中显示" class="text-[11px] text-emerald-400/90 hover:text-emerald-300 cursor-pointer whitespace-nowrap">恢复命中</button>
+                          <button v-else @click="suppressWatchlistHit(m, true)" title="永久屏蔽该条误报（后续体检/巡检不再报出）" class="text-[11px] text-rose-400/80 hover:text-rose-300 cursor-pointer whitespace-nowrap">标误报</button>
                         </div>
                       </td>
                     </tr>
@@ -2944,6 +2963,29 @@
     </div>
 
     <!-- Watchlist Rule Create/Edit Modal -->
+    <div v-if="wlEvidenceModalItem" class="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4" @click.self="wlEvidenceModalItem = null">
+      <div class="bg-[#11151D] border border-white/15 rounded-2xl w-full max-w-2xl max-h-[85vh] overflow-y-auto p-5 space-y-3 shadow-2xl">
+        <div class="flex items-start justify-between gap-3">
+          <div class="min-w-0">
+            <h3 class="text-base font-semibold text-white font-mono truncate">{{ wlEvidenceModalItem.asset && wlEvidenceModalItem.asset.host }}</h3>
+            <div class="flex flex-wrap items-center gap-2 mt-1 text-xs text-zinc-400">
+              <span>{{ wlEvidenceModalItem.rule_name }}</span>
+              <span :class="wlConfidenceBadge(wlEvidenceModalItem.confidence)" class="px-1.5 py-0.5 rounded border text-[10px]">{{ wlConfidenceLabel(wlEvidenceModalItem.confidence) }}</span>
+              <span :class="wlSourceBadge(wlEvidenceModalItem.match_source)" class="px-1.5 py-0.5 rounded border text-[10px]">{{ wlSourceLabel(wlEvidenceModalItem.match_source) }}</span>
+            </div>
+          </div>
+          <button @click="wlEvidenceModalItem = null" class="text-zinc-500 hover:text-white cursor-pointer text-sm px-1">✕</button>
+        </div>
+        <div class="text-xs text-emerald-200 bg-emerald-500/10 border border-emerald-500/25 rounded-lg px-3 py-2">{{ wlEvidenceModalItem.evidence }}</div>
+        <pre class="text-xs font-mono text-zinc-200 bg-black/50 border border-white/10 rounded-lg p-3.5 whitespace-pre-wrap break-all leading-relaxed">{{ wlEvidenceModalItem.evidence_detail }}</pre>
+        <div class="flex items-center justify-between gap-2 pt-2 border-t divider text-xs">
+          <button v-if="!wlEvidenceModalItem.suppressed" @click="suppressWatchlistHit(wlEvidenceModalItem, true); wlEvidenceModalItem = null" class="px-3 py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-200 border border-rose-500/30 cursor-pointer">标为误报并永久屏蔽</button>
+          <button v-else @click="suppressWatchlistHit(wlEvidenceModalItem, false); wlEvidenceModalItem = null" class="px-3 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-200 border border-emerald-500/30 cursor-pointer">恢复命中</button>
+          <button @click="wlEvidenceModalItem = null" class="px-4 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-zinc-200 cursor-pointer">关闭</button>
+        </div>
+      </div>
+    </div>
+
     <div v-if="watchlistRuleModalOpen" class="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4" @click.self="watchlistRuleModalOpen = false">
       <div class="bg-[#11151D] border border-white/15 rounded-2xl w-full max-w-2xl max-h-[88vh] overflow-y-auto p-6 space-y-4 shadow-2xl">
         <div class="flex items-center justify-between">
@@ -3009,10 +3051,10 @@
         </div>
 
         <div class="pt-3 border-t divider space-y-3">
-          <div class="text-xs font-semibold text-sky-300">可选：轻量只读路径核验（支持多路径每行一个，最多 5 个，内置软 404 防误报）</div>
+          <div class="text-xs font-semibold text-sky-300">可选：轻量只读路径核验（内置四道闸防误报：路径回显剥离 · 通用错误页过滤 · 跳转落点比对 · Host 复用基线）</div>
           <div class="grid md:grid-cols-2 gap-3 text-xs">
             <label class="space-y-1 md:col-span-2">
-              <span class="text-zinc-400">只读探测路径（以 / 开头，换行或逗号分隔，命中首个即短路）</span>
+              <span class="text-zinc-400">只读探测路径（以 / 开头，换行或逗号分隔，最多 5 个，命中首个即短路）</span>
               <textarea v-model="watchlistForm.probe_path" rows="2" placeholder="/swagger-ui/index.html&#10;/swagger-ui.html&#10;/doc.html" class="w-full px-3 py-2 rounded-lg bg-black/40 border border-white/10 text-zinc-100 font-mono"></textarea>
             </label>
             <label class="space-y-1">
@@ -3020,13 +3062,34 @@
               <input v-model="watchlistForm.probe_status_codes" placeholder="200,302" class="w-full px-3 py-2 rounded-lg bg-black/40 border border-white/10 text-zinc-100 font-mono" />
             </label>
             <label class="space-y-1">
-              <span class="text-zinc-400">正文特征词（满足其一即命中）</span>
-              <input v-model="watchlistForm.probe_body_keywords" placeholder="nacos-console,Nacos" class="w-full px-3 py-2 rounded-lg bg-black/40 border border-white/10 text-zinc-100 font-mono" />
+              <span class="text-zinc-400">探测关键词逻辑</span>
+              <select v-model="watchlistForm.probe_match_mode" class="w-full px-3 py-2 rounded-lg bg-black/40 border border-white/10 text-zinc-100">
+                <option value="any">满足任一特征词（OR）</option>
+                <option value="all">全部特征词同时满足（AND，高准确）</option>
+              </select>
             </label>
             <label class="space-y-1">
-              <span class="text-zinc-400">响应头特征词（满足其一即命中）</span>
+              <span class="text-zinc-400">正文特征词（逗号分隔）</span>
+              <input v-model="watchlistForm.probe_body_keywords" placeholder="nacos-console,console-ui" class="w-full px-3 py-2 rounded-lg bg-black/40 border border-white/10 text-zinc-100 font-mono" />
+            </label>
+            <label class="space-y-1">
+              <span class="text-zinc-400">响应头特征词（逗号分隔）</span>
               <input v-model="watchlistForm.probe_header_keywords" placeholder="rememberMe=deleteMe" class="w-full px-3 py-2 rounded-lg bg-black/40 border border-white/10 text-zinc-100 font-mono" />
             </label>
+            <label class="space-y-1">
+              <span class="text-zinc-400">限定 Content-Type（可选）</span>
+              <input v-model="watchlistForm.probe_content_types" placeholder="json,html" class="w-full px-3 py-2 rounded-lg bg-black/40 border border-white/10 text-zinc-100 font-mono" />
+            </label>
+            <label class="space-y-1">
+              <span class="text-zinc-400">自定义只读请求头（可选，每行一条）</span>
+              <input v-model="watchlistForm.probe_request_headers" placeholder="Cookie: rememberMe=1" class="w-full px-3 py-2 rounded-lg bg-black/40 border border-white/10 text-zinc-100 font-mono" />
+            </label>
+          </div>
+          <div v-if="watchlistFormLintWarnings.length" class="rounded-lg border border-amber-500/35 bg-amber-500/10 p-3 space-y-1 text-xs text-amber-200">
+            <div class="font-semibold">⚠ 规则体检提醒（保存前建议确认）：</div>
+            <ul class="list-disc pl-4 space-y-0.5">
+              <li v-for="(w, wi) in watchlistFormLintWarnings" :key="wi">{{ w }}</li>
+            </ul>
           </div>
         </div>
 

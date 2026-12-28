@@ -91,6 +91,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/watchlist/rules/{id}", s.handleUpdateWatchlistRule)
 	mux.HandleFunc("DELETE /api/watchlist/rules/{id}", s.handleDeleteWatchlistRule)
 	mux.HandleFunc("DELETE /api/watchlist/hits", s.handleDeleteWatchlistHit)
+	mux.HandleFunc("POST /api/watchlist/hits/suppress", s.handleSuppressWatchlistHit)
 	mux.HandleFunc("POST /api/watchlist/ad-hoc", s.handleWatchlistAdHoc)
 	mux.HandleFunc("GET /api/watchlist/scan", s.handleWatchlistScan)
 	mux.HandleFunc("POST /api/watchlist/probe", s.handleWatchlistProbeStart)

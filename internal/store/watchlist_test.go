@@ -88,12 +88,12 @@ func TestWatchlistRulesAndScreening(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	matches, counts, err := st2.ScreenWatchlist(custom.ID, tgt.ID, true, true, "all", "")
+	matches, counts, supCount, err := st2.ScreenWatchlist(custom.ID, tgt.ID, true, true, "all", "all", false, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(matches) != 2 || counts[custom.ID] != 2 {
-		t.Fatalf("expected 2 merged matches, got len=%d count=%d", len(matches), counts[custom.ID])
+	if len(matches) != 2 || counts[custom.ID] != 2 || supCount != 0 {
+		t.Fatalf("expected 2 merged matches & 0 suppressed, got len=%d count=%d sup=%d", len(matches), counts[custom.ID], supCount)
 	}
 	srcByHost := map[string]string{}
 	for _, m := range matches {
@@ -101,6 +101,43 @@ func TestWatchlistRulesAndScreening(t *testing.T) {
 	}
 	if srcByHost["b.wltest.edu.cn:8848"] != "both" || srcByHost["c.wltest.edu.cn"] != "probe" {
 		t.Fatalf("unexpected match sources: %+v", srcByHost)
+	}
+
+	// Persistent false-positive suppression: UpsertWatchlistHits must not resurrect suppressed hit.
+	if err := st2.SuppressWatchlistHit(custom.ID, tgt.ID, "c.wltest.edu.cn", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := st2.UpsertWatchlistHits([]WatchlistHitRecord{
+		{RuleID: custom.ID, TargetID: tgt.ID, Host: "c.wltest.edu.cn", MatchSource: "probe", Evidence: "re-probed", EvidenceDetail: "detail"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	activeM, _, supCount, _ := st2.ScreenWatchlist(custom.ID, tgt.ID, true, true, "all", "all", false, "")
+	if len(activeM) != 1 || supCount != 1 {
+		t.Fatalf("expected suppressed hit hidden, got len=%d sup=%d", len(activeM), supCount)
+	}
+	supM, _, _, _ := st2.ScreenWatchlist(custom.ID, tgt.ID, true, true, "all", "all", true, "")
+	if len(supM) != 1 || supM[0].Asset.Host != "c.wltest.edu.cn" {
+		t.Fatalf("expected suppressed hit visible in showSuppressed mode, got %+v", supM)
+	}
+	if err := st2.SuppressWatchlistHit(custom.ID, tgt.ID, "c.wltest.edu.cn", false); err != nil {
+		t.Fatal(err)
+	}
+	restoredM, _, supCount, _ := st2.ScreenWatchlist(custom.ID, tgt.ID, true, true, "all", "all", false, "")
+	if len(restoredM) != 2 || supCount != 0 {
+		t.Fatalf("expected restored hit visible again, got len=%d sup=%d", len(restoredM), supCount)
+	}
+
+	// Confidence scoring: favicon=high, title=medium, host/port=low.
+	confRule := model.WatchlistRule{Name: "conf", MatchMode: "any", TechKeywords: "weaver", FaviconHashes: "12345", HostKeywords: "jwxt"}
+	if _, _, c := EvaluateWatchlistRuleWithConfidence(confRule, model.Asset{Host: "jwxt.a.edu.cn"}); c != "low" {
+		t.Fatalf("host-only expected low confidence, got %q", c)
+	}
+	if _, _, c := EvaluateWatchlistRuleWithConfidence(confRule, model.Asset{Host: "a.edu.cn", TechStack: "weaver"}); c != "medium" {
+		t.Fatalf("tech-only expected medium confidence, got %q", c)
+	}
+	if _, _, c := EvaluateWatchlistRuleWithConfidence(confRule, model.Asset{Host: "a.edu.cn", FaviconHash: "12345"}); c != "high" {
+		t.Fatalf("favicon expected high confidence, got %q", c)
 	}
 
 	if err := st2.DeleteTarget(tgt.ID); err != nil {

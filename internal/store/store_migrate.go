@@ -115,6 +115,9 @@ func (s *Store) migrate() error {
 		probe_status_codes TEXT DEFAULT '',
 		probe_body_keywords TEXT DEFAULT '',
 		probe_header_keywords TEXT DEFAULT '',
+		probe_match_mode TEXT DEFAULT 'any',
+		probe_content_types TEXT DEFAULT '',
+		probe_request_headers TEXT DEFAULT '',
 		created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
 		updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
 	);
@@ -125,6 +128,8 @@ func (s *Store) migrate() error {
 		host TEXT NOT NULL,
 		match_source TEXT DEFAULT 'probe',
 		evidence TEXT DEFAULT '',
+		evidence_detail TEXT DEFAULT '',
+		suppressed INTEGER DEFAULT 0,
 		matched_at DATETIME DEFAULT CURRENT_TIMESTAMP,
 		PRIMARY KEY (rule_id, target_id, host)
 	);
@@ -194,6 +199,13 @@ func (s *Store) migrate() error {
 		},
 		"watchlist_rules": {
 			`exclude_keywords TEXT DEFAULT ''`,
+			`probe_match_mode TEXT DEFAULT 'any'`,
+			`probe_content_types TEXT DEFAULT ''`,
+			`probe_request_headers TEXT DEFAULT ''`,
+		},
+		"watchlist_hits": {
+			`evidence_detail TEXT DEFAULT ''`,
+			`suppressed INTEGER DEFAULT 0`,
 		},
 	}
 	for tbl, defs := range colsByTable {

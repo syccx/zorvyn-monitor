@@ -200,20 +200,27 @@ type WatchlistRule struct {
 	ProbeStatusCodes    string    `json:"probe_status_codes"`
 	ProbeBodyKeywords   string    `json:"probe_body_keywords"`
 	ProbeHeaderKeywords string    `json:"probe_header_keywords"`
+	ProbeMatchMode      string    `json:"probe_match_mode"`      // any | all
+	ProbeContentTypes   string    `json:"probe_content_types"`   // optional CSV e.g. application/json
+	ProbeRequestHeaders string    `json:"probe_request_headers"` // optional read-only Key: Value lines
 	HitCount            int       `json:"hit_count"`
+	LintWarnings        []string  `json:"lint_warnings,omitempty"`
 	CreatedAt           time.Time `json:"created_at"`
 	UpdatedAt           time.Time `json:"updated_at"`
 }
 
 // WatchlistMatch represents an asset matched by a watchlist rule (passive, probe, or both).
 type WatchlistMatch struct {
-	RuleID      int64  `json:"rule_id"`
-	RuleName    string `json:"rule_name"`
-	Category    string `json:"category"`
-	Severity    string `json:"severity"`
-	TargetName  string `json:"target_name"`
-	MatchSource string `json:"match_source"` // passive | probe | both
-	Evidence    string `json:"evidence"`
-	MatchedAt   string `json:"matched_at,omitempty"`
-	Asset       Asset  `json:"asset"`
+	RuleID         int64  `json:"rule_id"`
+	RuleName       string `json:"rule_name"`
+	Category       string `json:"category"`
+	Severity       string `json:"severity"`
+	TargetName     string `json:"target_name"`
+	MatchSource    string `json:"match_source"` // passive | probe | both
+	Confidence     string `json:"confidence"`   // high | medium | low
+	Evidence       string `json:"evidence"`
+	EvidenceDetail string `json:"evidence_detail,omitempty"`
+	Suppressed     bool   `json:"suppressed,omitempty"`
+	MatchedAt      string `json:"matched_at,omitempty"`
+	Asset          Asset  `json:"asset"`
 }

@@ -143,6 +143,10 @@ createApp({
     const watchlistOnlineOnly = ref(true);
     const watchlistHideIgnored = ref(true);
     const watchlistTestFilter = ref('all');
+    const watchlistConfidenceFilter = ref('all');
+    const watchlistShowSuppressed = ref(false);
+    const watchlistSuppressedCount = ref(0);
+    const wlEvidenceModalItem = ref(null);
     const watchlistQuery = ref('');
     const watchlistProbeStatus = ref({ running: false, total: 0, checked: 0, matched: 0 });
     const watchlistRuleModalOpen = ref(false);
@@ -152,7 +156,8 @@ createApp({
       enabled: true, alert_on_match: true, match_mode: 'any',
       tech_keywords: '', title_keywords: '', favicon_hashes: '',
       server_keywords: '', banner_keywords: '', host_keywords: '', ports: '', exclude_keywords: '',
-      probe_path: '', probe_status_codes: '200', probe_body_keywords: '', probe_header_keywords: ''
+      probe_path: '', probe_status_codes: '200', probe_body_keywords: '', probe_header_keywords: '',
+      probe_match_mode: 'any', probe_content_types: '', probe_request_headers: ''
     });
     const watchlistViewMode = ref('list'); // list | school
     const expandedWlSchools = ref([]);
@@ -226,11 +231,14 @@ createApp({
         p.set('online_only', watchlistOnlineOnly.value ? '1' : '0');
         p.set('hide_ignored', watchlistHideIgnored.value ? '1' : '0');
         if (watchlistTestFilter.value && watchlistTestFilter.value !== 'all') p.set('test_status', watchlistTestFilter.value);
+        if (watchlistConfidenceFilter.value && watchlistConfidenceFilter.value !== 'all') p.set('confidence', watchlistConfidenceFilter.value);
+        if (watchlistShowSuppressed.value) p.set('show_suppressed', '1');
         if (watchlistQuery.value.trim()) p.set('q', watchlistQuery.value.trim());
         const res = await apiJSON('/api/watchlist/scan?' + p.toString());
         watchlistMatches.value = Array.isArray(res.matches) ? res.matches : [];
         watchlistCounts.value = (res.counts && typeof res.counts === 'object') ? res.counts : {};
-        if (!watchlistSelectedRuleId.value && !watchlistQuery.value.trim() && watchlistOnlineOnly.value && watchlistHideIgnored.value) {
+        watchlistSuppressedCount.value = Number(res.suppressed_count) || 0;
+        if (!watchlistSelectedRuleId.value && !watchlistQuery.value.trim() && watchlistOnlineOnly.value && watchlistHideIgnored.value && !watchlistShowSuppressed.value && watchlistConfidenceFilter.value === 'all') {
           wlAllMatchesCache.value = watchlistMatches.value;
         }
       } catch (e) {
@@ -257,7 +265,8 @@ createApp({
         enabled: true, alert_on_match: true, match_mode: 'any',
         tech_keywords: '', title_keywords: '', favicon_hashes: '',
         server_keywords: '', banner_keywords: '', host_keywords: '', ports: '', exclude_keywords: '',
-        probe_path: '', probe_status_codes: '200', probe_body_keywords: '', probe_header_keywords: ''
+        probe_path: '', probe_status_codes: '200', probe_body_keywords: '', probe_header_keywords: '',
+        probe_match_mode: 'any', probe_content_types: '', probe_request_headers: ''
       };
       watchlistRuleModalOpen.value = true;
     }
@@ -272,7 +281,9 @@ createApp({
         favicon_hashes: r.favicon_hashes || '', server_keywords: r.server_keywords || '',
         banner_keywords: r.banner_keywords || '', host_keywords: r.host_keywords || '', ports: r.ports || '', exclude_keywords: r.exclude_keywords || '',
         probe_path: r.probe_path || '', probe_status_codes: r.probe_status_codes || '',
-        probe_body_keywords: r.probe_body_keywords || '', probe_header_keywords: r.probe_header_keywords || ''
+        probe_body_keywords: r.probe_body_keywords || '', probe_header_keywords: r.probe_header_keywords || '',
+        probe_match_mode: r.probe_match_mode || 'any', probe_content_types: r.probe_content_types || '',
+        probe_request_headers: r.probe_request_headers || ''
       };
       watchlistRuleModalOpen.value = true;
     }
@@ -402,6 +413,44 @@ createApp({
       showToast(`已导出 ${watchlistMatches.value.length} 条通杀命中记录`);
     }
 
+    const watchlistFormLintWarnings = computed(() => {
+      const f = watchlistForm.value || {};
+      const splitToks = (raw) => String(raw || '').split(/[,，\n;；]/).map(s => s.trim()).filter(Boolean);
+      const warns = [];
+      for (const tok of splitToks(f.tech_keywords)) {
+        if ([...tok].length <= 2) warns.push(`指纹词「${tok}」过短（≤2字符），易误报`);
+      }
+      for (const tok of splitToks(f.title_keywords)) {
+        if ([...tok].length <= 2) warns.push(`标题词「${tok}」过短（≤2字符），易误报`);
+      }
+      const p = String(f.probe_path || '').toLowerCase();
+      if (p) {
+        for (const tok of splitToks(f.probe_body_keywords)) {
+          const lt = tok.toLowerCase();
+          if ([...tok].length <= 2) warns.push(`正文特征词「${tok}」过短（≤2字符），易误报`);
+          if ([...tok].length >= 3 && p.includes(lt)) warns.push(`正文特征词「${tok}」包含在探测路径中，错误页回显可能引发误报`);
+          if (f.probe_match_mode !== 'all' && ['"result"', 'csrftoken', 'loginusername', 'error'].includes(lt)) {
+            warns.push(`正文特征词「${tok}」在 OR 模式下过于宽泛，建议切为 AND 组合`);
+          }
+        }
+        for (const sc of splitToks(f.probe_status_codes)) {
+          if (sc === '500' || sc === '404') warns.push(`允许状态码包含 ${sc}，容易把通用框架错误页当成命中`);
+        }
+      }
+      return warns;
+    });
+
+    function wlConfidenceLabel(c) {
+      if (c === 'high') return '高置信';
+      if (c === 'medium') return '中置信';
+      return '低置信';
+    }
+    function wlConfidenceBadge(c) {
+      if (c === 'high') return 'bg-emerald-500/15 text-emerald-200 border-emerald-500/35';
+      if (c === 'medium') return 'bg-amber-500/15 text-amber-200 border-amber-500/30';
+      return 'bg-zinc-500/15 text-zinc-400 border-zinc-500/30';
+    }
+
     function wlSourceLabel(src) {
       if (src === 'both') return '双重命中';
       if (src === 'probe') return '路径核验';
@@ -451,16 +500,24 @@ createApp({
       expandedWlSchools.value = [...s];
     }
 
-    async function deleteWatchlistHit(m) {
+    async function suppressWatchlistHit(m, suppressed = true) {
       if (!m || !m.rule_id) return;
-      if (!confirm(`确认将「${m.asset.host}」从规则「${m.rule_name}」的核验记录中移除（标记误报）？`)) return;
+      if (suppressed && !confirm(`确认将「${m.asset.host}」在规则「${m.rule_name}」下永久标为误报？\n（后续体检和定时巡检将不再重复报出，可随时在「误报库」中恢复）`)) return;
       try {
-        await apiJSON(`/api/watchlist/hits?rule_id=${m.rule_id}&target_id=${m.asset.target_id}&host=${encodeURIComponent(m.asset.host)}`, { method: 'DELETE' });
-        showToast('已清除该条核验记录');
+        await apiJSON('/api/watchlist/hits/suppress', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ rule_id: m.rule_id, target_id: m.asset.target_id, host: m.asset.host, suppressed }),
+        });
+        showToast(suppressed ? '已永久屏蔽该条误报' : '已恢复该条命中');
         await loadWatchlistAll();
       } catch (e) {
-        showToast('清除失败：' + e.message, true);
+        showToast('操作失败：' + e.message, true);
       }
+    }
+
+    function deleteWatchlistHit(m) {
+      return suppressWatchlistHit(m, true);
     }
 
     async function runWatchlistAdHoc() {
@@ -497,7 +554,8 @@ createApp({
         server_keywords: '', banner_keywords: '', host_keywords: '',
         ports: wlAdHocForm.value.ports || '',
         exclude_keywords: wlAdHocForm.value.exclude_keywords || '',
-        probe_path: '', probe_status_codes: '200', probe_body_keywords: '', probe_header_keywords: ''
+        probe_path: '', probe_status_codes: '200', probe_body_keywords: '', probe_header_keywords: '',
+        probe_match_mode: 'any', probe_content_types: '', probe_request_headers: ''
       };
       watchlistRuleModalOpen.value = true;
     }
@@ -633,7 +691,8 @@ createApp({
         title_keywords: cleanTitle(a.title) || '',
         favicon_hashes: a.favicon_hash || '',
         server_keywords: '', banner_keywords: '', host_keywords: '', ports: '', exclude_keywords: '',
-        probe_path: '', probe_status_codes: '200', probe_body_keywords: '', probe_header_keywords: ''
+        probe_path: '', probe_status_codes: '200', probe_body_keywords: '', probe_header_keywords: '',
+        probe_match_mode: 'any', probe_content_types: '', probe_request_headers: ''
       };
       watchlistRuleModalOpen.value = true;
     }
@@ -3094,6 +3153,7 @@ ${recentEvs.length ? recentEvs.map(ev => `<tr><td class="mono">${esc(formatShort
         return;
       }
       if (e.key === 'Escape') {
+        if (wlEvidenceModalItem.value) { wlEvidenceModalItem.value = null; return; }
         if (headerToolsOpen.value || wlMoreMenuOpen.value) { headerToolsOpen.value = false; wlMoreMenuOpen.value = false; return; }
         if (globalSearchOpen.value) { globalSearchOpen.value = false; return; }
         if (eduSuggestions.value.length) { eduSuggestions.value = []; return; }
@@ -3208,7 +3268,8 @@ ${recentEvs.length ? recentEvs.map(ev => `<tr><td class="mono">${esc(formatShort
       applyBatchTestStatus, batchSetTestStatus, batchAddNotes, submitBatchNotes, batchSetStar, batchSetIgnore, exportSelectedCSV,
       batchNotesModalOpen, batchNotesDraft, batchNotesMode,
       watchlistRules, watchlistMatches, watchlistCounts, watchlistLoading, watchlistSelectedRuleId, watchlistCategoryFilter,
-      watchlistOnlineOnly, watchlistHideIgnored, watchlistTestFilter, watchlistQuery, watchlistProbeStatus,
+      watchlistOnlineOnly, watchlistHideIgnored, watchlistTestFilter, watchlistConfidenceFilter, watchlistShowSuppressed, watchlistSuppressedCount, wlEvidenceModalItem, watchlistQuery, watchlistProbeStatus,
+      watchlistFormLintWarnings, wlConfidenceLabel, wlConfidenceBadge, suppressWatchlistHit,
       watchlistRuleModalOpen, watchlistEditingId, watchlistForm, watchlistCategories, filteredWatchlistRules,
       selectedWatchlistRule, watchlistTotalHits, watchlistMatchAssetIds, isWatchlistAllSelected,
       toggleWatchlistSelectAll, loadWatchlistRules, loadWatchlistScan, loadWatchlistAll, selectWatchlistRule,

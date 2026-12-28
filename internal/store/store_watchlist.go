@@ -10,17 +10,21 @@ import (
 	"zorvyn-monitor/internal/model"
 )
 
-// WatchlistHitRecord stores a persisted match (from active read-only probe or continuous scan alert).
+// WatchlistHitRecord stores a persisted match (from active read-only probe or continuous scan alert)
+// or a persistent false-positive suppression tombstone.
 type WatchlistHitRecord struct {
-	RuleID      int64
-	TargetID    int64
-	Host        string
-	MatchSource string // passive | probe | both
-	Evidence    string
-	MatchedAt   time.Time
+	RuleID         int64
+	TargetID       int64
+	Host           string
+	MatchSource    string // passive | probe | both
+	Evidence       string
+	EvidenceDetail string
+	Suppressed     bool
+	MatchedAt      time.Time
 }
 
 func builtinWatchlistRules() []model.WatchlistRule {
+	const commonExcl = "404 Not Found,Whitelabel Error Page,Internal Server Error,访问出错"
 	return []model.WatchlistRule{
 		{
 			BuiltinKey:        "weaver_oa",
@@ -33,8 +37,9 @@ func builtinWatchlistRules() []model.WatchlistRule {
 			Builtin:           true,
 			MatchMode:         "any",
 			TechKeywords:      "泛微,weaver,e-cology,e-bridge,emobile,ecology",
-			TitleKeywords:     "泛微,e-cology,weaver,协同办公,e-mobile",
-			ExcludeKeywords:   "404 Not Found,访问出错",
+			TitleKeywords:     "泛微,e-cology,weaver,e-mobile",
+			FaviconHashes:     "1578525679,-2078072320,1047991944",
+			ExcludeKeywords:   commonExcl,
 			ProbePath:         "/wui/index.html\n/weaver/weaver.common.Ctrl",
 			ProbeStatusCodes:  "200",
 			ProbeBodyKeywords: "ecology,weaver,泛微,wui/common",
@@ -50,27 +55,30 @@ func builtinWatchlistRules() []model.WatchlistRule {
 			Builtin:           true,
 			MatchMode:         "any",
 			TechKeywords:      "致远,seeyon",
-			TitleKeywords:     "致远,seeyon,a8+,a6+,g6",
-			ExcludeKeywords:   "404 Not Found,访问出错",
+			TitleKeywords:     "致远,seeyon,a8+,a6+,g6+",
+			FaviconHashes:     "-1951404661,1169285346",
+			ExcludeKeywords:   commonExcl,
 			ProbePath:         "/seeyon/index.jsp\n/seeyon/main.do",
 			ProbeStatusCodes:  "200,302",
-			ProbeBodyKeywords: "seeyon,致远,main.do,ctpMain",
+			ProbeBodyKeywords: "seeyon,致远,ctpMain",
 		},
 		{
 			BuiltinKey:        "yonyou_nc",
 			Name:              "用友 NC / BIP / GRP-U8 / 畅捷通",
 			Category:          "ERP与财务",
-			Description:       "高校与政企高发用友财务/ERP 平台及其 NC Cloud / U8 变体",
+			Description:       "高校与政企高发用友财务/ERP 平台及其 NC Cloud / U8 变体（已移除易误报的 t+ 与 500 路径回显词）",
 			Severity:          "critical",
 			Enabled:           true,
 			AlertOnMatch:      true,
 			Builtin:           true,
 			MatchMode:         "any",
-			TechKeywords:      "用友,yonyou,ufida,nc cloud,grp-u8,畅捷通,t+",
+			TechKeywords:      "用友,yonyou,ufida,nc cloud,grp-u8,畅捷通",
 			TitleKeywords:     "用友,yonyou,ufida,nccloud,grp-u8,畅捷通",
-			ProbePath:         "/uapjs/jsinvoke/",
-			ProbeStatusCodes:  "200,400,405,500",
-			ProbeBodyKeywords: "ufida,yonyou,uapjs,nccloud,jsinvoke",
+			FaviconHashes:     "1085941792,-1292112169",
+			ExcludeKeywords:   commonExcl + ",Nacos",
+			ProbePath:         "/uapjs/jsinvoke/\n/nccloud/resources/uap/rbac/login/main/index.html",
+			ProbeStatusCodes:  "200,400,405",
+			ProbeBodyKeywords: "ufida,yonyou,nccloud,nc.bs.,nc.uap.,用友",
 		},
 		{
 			BuiltinKey:        "ruoyi",
@@ -84,16 +92,17 @@ func builtinWatchlistRules() []model.WatchlistRule {
 			MatchMode:         "any",
 			TechKeywords:      "若依,ruoyi",
 			TitleKeywords:     "若依,ruoyi",
-			ExcludeKeywords:   "404 Not Found,访问出错",
+			FaviconHashes:     "-1231872293",
+			ExcludeKeywords:   commonExcl,
 			ProbePath:         "/login\n/prod-api/captchaImage",
 			ProbeStatusCodes:  "200",
-			ProbeBodyKeywords: "ruoyi,若依,/captchaImage,ry-ui",
+			ProbeBodyKeywords: "ruoyi,若依,ry-ui",
 		},
 		{
 			BuiltinKey:        "jeecgboot",
 			Name:              "JeecgBoot 低代码平台",
 			Category:          "开发框架",
-			Description:       "Jeecg / JeecgBoot 快速开发低代码后台",
+			Description:       "Jeecg / JeecgBoot 快速开发低代码后台（JSON + 双词 AND 防误报）",
 			Severity:          "critical",
 			Enabled:           true,
 			AlertOnMatch:      true,
@@ -101,23 +110,29 @@ func builtinWatchlistRules() []model.WatchlistRule {
 			MatchMode:         "any",
 			TechKeywords:      "jeecg,jeecgboot",
 			TitleKeywords:     "jeecg,jeecgboot,jeecg-boot",
+			FaviconHashes:     "-1073812678",
+			ExcludeKeywords:   commonExcl,
 			ProbePath:         "/jeecg-boot/sys/randomImage/1234",
 			ProbeStatusCodes:  "200",
-			ProbeBodyKeywords: `"result","success":true,"data:image`,
+			ProbeMatchMode:    "all",
+			ProbeContentTypes: "json",
+			ProbeBodyKeywords: `"success":true,data:image`,
 		},
 		{
 			BuiltinKey:          "shiro",
 			Name:                "Apache Shiro 认证框架",
 			Category:            "开发框架",
-			Description:         "通过指纹或只读响应头 rememberMe=deleteMe 识别 Shiro 应用",
+			Description:         "自动携带只读 Cookie: rememberMe=1 检测响应头 rememberMe=deleteMe",
 			Severity:            "warning",
 			Enabled:             true,
 			AlertOnMatch:        true,
 			Builtin:             true,
 			MatchMode:           "any",
 			TechKeywords:        "shiro",
+			ExcludeKeywords:     commonExcl,
 			ProbePath:           "/",
 			ProbeStatusCodes:    "200,302,401,403",
+			ProbeRequestHeaders: "Cookie: rememberMe=1",
 			ProbeHeaderKeywords: "rememberMe=deleteMe",
 		},
 		{
@@ -132,7 +147,9 @@ func builtinWatchlistRules() []model.WatchlistRule {
 			MatchMode:         "any",
 			TechKeywords:      "nacos",
 			TitleKeywords:     "nacos",
+			FaviconHashes:     "2114575336",
 			Ports:             "8848",
+			ExcludeKeywords:   commonExcl,
 			ProbePath:         "/nacos/",
 			ProbeStatusCodes:  "200,302",
 			ProbeBodyKeywords: "Nacos,nacos-console,console-ui",
@@ -149,7 +166,7 @@ func builtinWatchlistRules() []model.WatchlistRule {
 			MatchMode:         "any",
 			TechKeywords:      "swagger,knife4j,actuator",
 			TitleKeywords:     "swagger,knife4j,api文档,接口文档",
-			ExcludeKeywords:   "404 Not Found,访问出错",
+			ExcludeKeywords:   commonExcl,
 			ProbePath:         "/swagger-ui/index.html\n/swagger-ui.html\n/doc.html\n/v3/api-docs",
 			ProbeStatusCodes:  "200",
 			ProbeBodyKeywords: "swagger-ui,SwaggerUIBundle,swagger-ui-bundle,knife4j,openapi",
@@ -166,9 +183,11 @@ func builtinWatchlistRules() []model.WatchlistRule {
 			MatchMode:         "any",
 			TechKeywords:      "海康,hikvision,大华,dahua,ivms",
 			TitleKeywords:     "海康,hikvision,大华,综合安防,视频监控平台,流媒体管理",
+			FaviconHashes:     "999357577,-1498761142",
+			ExcludeKeywords:   commonExcl,
 			ProbePath:         "/portal/ui/login",
 			ProbeStatusCodes:  "200,302",
-			ProbeBodyKeywords: "hikvision,海康,portal/ui,dahua",
+			ProbeBodyKeywords: "hikvision,海康,dahua,大华,ivms",
 		},
 		{
 			BuiltinKey:        "landray_tongda",
@@ -180,8 +199,10 @@ func builtinWatchlistRules() []model.WatchlistRule {
 			AlertOnMatch:      true,
 			Builtin:           true,
 			MatchMode:         "any",
-			TechKeywords:      "蓝凌,landray,通达,tongda,金和,jhoa,c6",
+			TechKeywords:      "蓝凌,landray,通达,tongda,金和,jhoa,金和c6",
 			TitleKeywords:     "蓝凌,landray,ekp,通达oa,金和oa,jhoa",
+			FaviconHashes:     "-1951404661",
+			ExcludeKeywords:   commonExcl,
 			ProbePath:         "/sys/ui/extend/theme/default/style/icon.css",
 			ProbeStatusCodes:  "200",
 			ProbeBodyKeywords: "lui_icon,landray,ekp",
@@ -199,9 +220,10 @@ func builtinWatchlistRules() []model.WatchlistRule {
 			TechKeywords:      "weblogic,jboss,wildfly,tomcat管理",
 			TitleKeywords:     "weblogic,oracle weblogic,jboss,wildfly,tomcat manager",
 			Ports:             "7001,7002",
+			ExcludeKeywords:   commonExcl,
 			ProbePath:         "/console/login/LoginForm.jsp",
 			ProbeStatusCodes:  "200,302",
-			ProbeBodyKeywords: "WebLogic,Oracle WebLogic,j_security_check",
+			ProbeBodyKeywords: "Oracle WebLogic,j_security_check",
 		},
 		{
 			BuiltinKey:        "edu_jwxt",
@@ -216,9 +238,10 @@ func builtinWatchlistRules() []model.WatchlistRule {
 			TechKeywords:      "正方,强智,青果,金智,树维,新开普,zfsoft",
 			TitleKeywords:     "教务系统,教务管理,正方教务,强智,青果,一卡通,校园卡",
 			HostKeywords:      "jwxt,jwgl,jwc,ecard,ykt",
+			ExcludeKeywords:   commonExcl,
 			ProbePath:         "/jwglxt/xtgl/login_slogin.html",
 			ProbeStatusCodes:  "200",
-			ProbeBodyKeywords: "jwglxt,正方,xtgl/login_slogin,csrftoken",
+			ProbeBodyKeywords: "正方,zfsoft,jwglxt/xtgl,教学管理信息服务平台",
 		},
 		{
 			BuiltinKey:        "devops_platforms",
@@ -232,9 +255,11 @@ func builtinWatchlistRules() []model.WatchlistRule {
 			MatchMode:         "any",
 			TechKeywords:      "gitlab,jenkins,harbor,zentao,禅道,gitea,gogs,nexus",
 			TitleKeywords:     "gitlab,jenkins,harbor,禅道,zentao,gitea,nexus repository",
+			FaviconHashes:     "1278323681,81586312,-1424234389",
+			ExcludeKeywords:   commonExcl,
 			ProbePath:         "/users/sign_in",
 			ProbeStatusCodes:  "200",
-			ProbeBodyKeywords: "GitLab,gitlab-logo,Sign in · GitLab",
+			ProbeBodyKeywords: "gitlab-logo,Sign in · GitLab",
 		},
 		{
 			BuiltinKey:        "ops_panels",
@@ -248,11 +273,20 @@ func builtinWatchlistRules() []model.WatchlistRule {
 			MatchMode:         "any",
 			TechKeywords:      "宝塔,bt.cn,1panel,phpmyadmin,minio,druid,grafana,kibana,zabbix",
 			TitleKeywords:     "宝塔,1panel,phpmyadmin,minio console,druid stat,grafana,kibana,zabbix",
+			FaviconHashes:     "-1582858256,892519822,-1128426165",
+			ExcludeKeywords:   commonExcl,
 			ProbePath:         "/druid/login.html",
 			ProbeStatusCodes:  "200",
-			ProbeBodyKeywords: "Druid Stat,druid/js/common.js,loginUsername",
+			ProbeBodyKeywords: "Druid Stat,druid/js/common.js",
 		},
 	}
+}
+
+func normalizeProbeMatchMode(m string) string {
+	if m == "all" {
+		return "all"
+	}
+	return "any"
 }
 
 func (s *Store) seedBuiltinWatchlistRules() error {
@@ -260,8 +294,9 @@ func (s *Store) seedBuiltinWatchlistRules() error {
 		INSERT OR IGNORE INTO watchlist_rules (
 			builtin_key, name, category, description, severity, enabled, alert_on_match, builtin, match_mode,
 			tech_keywords, title_keywords, favicon_hashes, server_keywords, banner_keywords, host_keywords, ports, exclude_keywords,
-			probe_path, probe_status_codes, probe_body_keywords, probe_header_keywords
-		) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			probe_path, probe_status_codes, probe_body_keywords, probe_header_keywords,
+			probe_match_mode, probe_content_types, probe_request_headers
+		) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`)
 	if err != nil {
 		return err
@@ -272,9 +307,22 @@ func (s *Store) seedBuiltinWatchlistRules() error {
 			r.BuiltinKey, r.Name, r.Category, r.Description, r.Severity, boolToInt(r.Enabled), boolToInt(r.AlertOnMatch), r.MatchMode,
 			r.TechKeywords, r.TitleKeywords, r.FaviconHashes, r.ServerKeywords, r.BannerKeywords, r.HostKeywords, r.Ports, r.ExcludeKeywords,
 			r.ProbePath, r.ProbeStatusCodes, r.ProbeBodyKeywords, r.ProbeHeaderKeywords,
+			normalizeProbeMatchMode(r.ProbeMatchMode), r.ProbeContentTypes, r.ProbeRequestHeaders,
 		); err != nil {
 			return err
 		}
+	}
+
+	// One-time V3 upgrade: refresh built-in rules (preserving custom rules) and purge legacy Yonyou 500 path-reflection false positives.
+	var v3Flag string
+	_ = s.wdb.QueryRow(`SELECT value FROM settings WHERE key = 'watchlist_builtin_v3'`).Scan(&v3Flag)
+	if v3Flag != "1" {
+		if _, err := s.ResetBuiltinWatchlistRules(); err != nil {
+			return err
+		}
+		_, _ = s.wdb.Exec(`DELETE FROM watchlist_hits WHERE evidence LIKE '%/uapjs/jsinvoke/%[500]%uapjs%'`)
+		_, _ = s.wdb.Exec(`DELETE FROM watchlist_probe_log WHERE rule_id IN (SELECT id FROM watchlist_rules WHERE builtin_key = 'yonyou_nc')`)
+		_, _ = s.wdb.Exec(`INSERT INTO settings (key, value) VALUES ('watchlist_builtin_v3', '1') ON CONFLICT(key) DO UPDATE SET value = '1'`)
 	}
 	return nil
 }
@@ -291,7 +339,8 @@ func (s *Store) ResetBuiltinWatchlistRules() (int, error) {
 		UPDATE watchlist_rules SET
 			name = ?, category = ?, description = ?, severity = ?, enabled = ?, alert_on_match = ?, match_mode = ?,
 			tech_keywords = ?, title_keywords = ?, favicon_hashes = ?, server_keywords = ?, banner_keywords = ?, host_keywords = ?, ports = ?, exclude_keywords = ?,
-			probe_path = ?, probe_status_codes = ?, probe_body_keywords = ?, probe_header_keywords = ?, updated_at = ?
+			probe_path = ?, probe_status_codes = ?, probe_body_keywords = ?, probe_header_keywords = ?,
+			probe_match_mode = ?, probe_content_types = ?, probe_request_headers = ?, updated_at = ?
 		WHERE builtin_key = ?
 	`)
 	if err != nil {
@@ -302,8 +351,9 @@ func (s *Store) ResetBuiltinWatchlistRules() (int, error) {
 		INSERT OR IGNORE INTO watchlist_rules (
 			builtin_key, name, category, description, severity, enabled, alert_on_match, builtin, match_mode,
 			tech_keywords, title_keywords, favicon_hashes, server_keywords, banner_keywords, host_keywords, ports, exclude_keywords,
-			probe_path, probe_status_codes, probe_body_keywords, probe_header_keywords, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			probe_path, probe_status_codes, probe_body_keywords, probe_header_keywords,
+			probe_match_mode, probe_content_types, probe_request_headers, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`)
 	if err != nil {
 		return 0, err
@@ -314,7 +364,8 @@ func (s *Store) ResetBuiltinWatchlistRules() (int, error) {
 		res, err := updStmt.Exec(
 			r.Name, r.Category, r.Description, r.Severity, boolToInt(r.Enabled), boolToInt(r.AlertOnMatch), r.MatchMode,
 			r.TechKeywords, r.TitleKeywords, r.FaviconHashes, r.ServerKeywords, r.BannerKeywords, r.HostKeywords, r.Ports, r.ExcludeKeywords,
-			r.ProbePath, r.ProbeStatusCodes, r.ProbeBodyKeywords, r.ProbeHeaderKeywords, now, r.BuiltinKey,
+			r.ProbePath, r.ProbeStatusCodes, r.ProbeBodyKeywords, r.ProbeHeaderKeywords,
+			normalizeProbeMatchMode(r.ProbeMatchMode), r.ProbeContentTypes, r.ProbeRequestHeaders, now, r.BuiltinKey,
 		)
 		if err != nil {
 			return 0, err
@@ -324,7 +375,8 @@ func (s *Store) ResetBuiltinWatchlistRules() (int, error) {
 			if _, err := insStmt.Exec(
 				r.BuiltinKey, r.Name, r.Category, r.Description, r.Severity, boolToInt(r.Enabled), boolToInt(r.AlertOnMatch), r.MatchMode,
 				r.TechKeywords, r.TitleKeywords, r.FaviconHashes, r.ServerKeywords, r.BannerKeywords, r.HostKeywords, r.Ports, r.ExcludeKeywords,
-				r.ProbePath, r.ProbeStatusCodes, r.ProbeBodyKeywords, r.ProbeHeaderKeywords, now, now,
+				r.ProbePath, r.ProbeStatusCodes, r.ProbeBodyKeywords, r.ProbeHeaderKeywords,
+				normalizeProbeMatchMode(r.ProbeMatchMode), r.ProbeContentTypes, r.ProbeRequestHeaders, now, now,
 			); err != nil {
 				return 0, err
 			}
@@ -337,7 +389,7 @@ func (s *Store) ResetBuiltinWatchlistRules() (int, error) {
 	return restored, nil
 }
 
-const watchlistRuleColumns = `id, COALESCE(builtin_key,''), name, COALESCE(category,'通用组件'), COALESCE(description,''), COALESCE(severity,'warning'), enabled, alert_on_match, builtin, COALESCE(match_mode,'any'), COALESCE(tech_keywords,''), COALESCE(title_keywords,''), COALESCE(favicon_hashes,''), COALESCE(server_keywords,''), COALESCE(banner_keywords,''), COALESCE(host_keywords,''), COALESCE(ports,''), COALESCE(exclude_keywords,''), COALESCE(probe_path,''), COALESCE(probe_status_codes,''), COALESCE(probe_body_keywords,''), COALESCE(probe_header_keywords,''), created_at, updated_at`
+const watchlistRuleColumns = `id, COALESCE(builtin_key,''), name, COALESCE(category,'通用组件'), COALESCE(description,''), COALESCE(severity,'warning'), enabled, alert_on_match, builtin, COALESCE(match_mode,'any'), COALESCE(tech_keywords,''), COALESCE(title_keywords,''), COALESCE(favicon_hashes,''), COALESCE(server_keywords,''), COALESCE(banner_keywords,''), COALESCE(host_keywords,''), COALESCE(ports,''), COALESCE(exclude_keywords,''), COALESCE(probe_path,''), COALESCE(probe_status_codes,''), COALESCE(probe_body_keywords,''), COALESCE(probe_header_keywords,''), COALESCE(probe_match_mode,'any'), COALESCE(probe_content_types,''), COALESCE(probe_request_headers,''), created_at, updated_at`
 
 func parseWatchlistTime(s string) time.Time {
 	if t, ok := parseLegacyDBTime(s); ok {
@@ -355,6 +407,7 @@ func scanWatchlistRule(scanner interface{ Scan(...any) error }) (model.Watchlist
 		&enabled, &alert, &builtin, &r.MatchMode,
 		&r.TechKeywords, &r.TitleKeywords, &r.FaviconHashes, &r.ServerKeywords, &r.BannerKeywords, &r.HostKeywords, &r.Ports, &r.ExcludeKeywords,
 		&r.ProbePath, &r.ProbeStatusCodes, &r.ProbeBodyKeywords, &r.ProbeHeaderKeywords,
+		&r.ProbeMatchMode, &r.ProbeContentTypes, &r.ProbeRequestHeaders,
 		&createdRaw, &updatedRaw,
 	)
 	if err != nil {
@@ -366,6 +419,7 @@ func scanWatchlistRule(scanner interface{ Scan(...any) error }) (model.Watchlist
 	if r.MatchMode != "all" {
 		r.MatchMode = "any"
 	}
+	r.ProbeMatchMode = normalizeProbeMatchMode(r.ProbeMatchMode)
 	if createdRaw.Valid {
 		r.CreatedAt = parseWatchlistTime(createdRaw.String)
 	}
@@ -412,18 +466,21 @@ func (s *Store) CreateWatchlistRule(r *model.WatchlistRule) error {
 	if r.MatchMode != "all" {
 		r.MatchMode = "any"
 	}
+	r.ProbeMatchMode = normalizeProbeMatchMode(r.ProbeMatchMode)
 	res, err := s.wdb.Exec(`
 		INSERT INTO watchlist_rules (
 			name, category, description, severity, enabled, alert_on_match, builtin, match_mode,
 			tech_keywords, title_keywords, favicon_hashes, server_keywords, banner_keywords, host_keywords, ports, exclude_keywords,
-			probe_path, probe_status_codes, probe_body_keywords, probe_header_keywords, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			probe_path, probe_status_codes, probe_body_keywords, probe_header_keywords,
+			probe_match_mode, probe_content_types, probe_request_headers, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`,
 		strings.TrimSpace(r.Name), strings.TrimSpace(r.Category), strings.TrimSpace(r.Description), r.Severity,
 		boolToInt(r.Enabled), boolToInt(r.AlertOnMatch), r.MatchMode,
 		strings.TrimSpace(r.TechKeywords), strings.TrimSpace(r.TitleKeywords), strings.TrimSpace(r.FaviconHashes),
 		strings.TrimSpace(r.ServerKeywords), strings.TrimSpace(r.BannerKeywords), strings.TrimSpace(r.HostKeywords), strings.TrimSpace(r.Ports), strings.TrimSpace(r.ExcludeKeywords),
 		strings.TrimSpace(r.ProbePath), strings.TrimSpace(r.ProbeStatusCodes), strings.TrimSpace(r.ProbeBodyKeywords), strings.TrimSpace(r.ProbeHeaderKeywords),
+		r.ProbeMatchMode, strings.TrimSpace(r.ProbeContentTypes), strings.TrimSpace(r.ProbeRequestHeaders),
 		now, now,
 	)
 	if err != nil {
@@ -446,11 +503,13 @@ func (s *Store) UpdateWatchlistRule(r *model.WatchlistRule) error {
 	if r.MatchMode != "all" {
 		r.MatchMode = "any"
 	}
+	r.ProbeMatchMode = normalizeProbeMatchMode(r.ProbeMatchMode)
 	res, err := s.wdb.Exec(`
 		UPDATE watchlist_rules SET
 			name = ?, category = ?, description = ?, severity = ?, enabled = ?, alert_on_match = ?, match_mode = ?,
 			tech_keywords = ?, title_keywords = ?, favicon_hashes = ?, server_keywords = ?, banner_keywords = ?, host_keywords = ?, ports = ?, exclude_keywords = ?,
-			probe_path = ?, probe_status_codes = ?, probe_body_keywords = ?, probe_header_keywords = ?, updated_at = ?
+			probe_path = ?, probe_status_codes = ?, probe_body_keywords = ?, probe_header_keywords = ?,
+			probe_match_mode = ?, probe_content_types = ?, probe_request_headers = ?, updated_at = ?
 		WHERE id = ?
 	`,
 		strings.TrimSpace(r.Name), strings.TrimSpace(r.Category), strings.TrimSpace(r.Description), r.Severity,
@@ -458,6 +517,7 @@ func (s *Store) UpdateWatchlistRule(r *model.WatchlistRule) error {
 		strings.TrimSpace(r.TechKeywords), strings.TrimSpace(r.TitleKeywords), strings.TrimSpace(r.FaviconHashes),
 		strings.TrimSpace(r.ServerKeywords), strings.TrimSpace(r.BannerKeywords), strings.TrimSpace(r.HostKeywords), strings.TrimSpace(r.Ports), strings.TrimSpace(r.ExcludeKeywords),
 		strings.TrimSpace(r.ProbePath), strings.TrimSpace(r.ProbeStatusCodes), strings.TrimSpace(r.ProbeBodyKeywords), strings.TrimSpace(r.ProbeHeaderKeywords),
+		r.ProbeMatchMode, strings.TrimSpace(r.ProbeContentTypes), strings.TrimSpace(r.ProbeRequestHeaders),
 		dbTime(time.Now()), r.ID,
 	)
 	if err != nil {
@@ -491,9 +551,36 @@ func (s *Store) DeleteWatchlistRule(id int64) error {
 	return tx.Commit()
 }
 
-// DeleteWatchlistHit removes a single persisted hit (e.g., marking a probe result as false positive).
+// DeleteWatchlistHit removes a single persisted hit (hard delete).
 func (s *Store) DeleteWatchlistHit(ruleID, targetID int64, host string) error {
 	_, err := s.wdb.Exec(`DELETE FROM watchlist_hits WHERE rule_id = ? AND target_id = ? AND host = ?`, ruleID, targetID, strings.TrimSpace(host))
+	return err
+}
+
+// SuppressWatchlistHit permanently marks a (rule, target, host) tuple as a false positive (or restores it).
+func (s *Store) SuppressWatchlistHit(ruleID, targetID int64, host string, suppressed bool) error {
+	h := strings.TrimSpace(host)
+	if suppressed {
+		_, err := s.wdb.Exec(`
+			INSERT INTO watchlist_hits (rule_id, target_id, host, match_source, evidence, evidence_detail, suppressed, matched_at)
+			VALUES (?, ?, ?, 'passive', '', '', 1, ?)
+			ON CONFLICT(rule_id, target_id, host) DO UPDATE SET suppressed = 1
+		`, ruleID, targetID, h, dbTime(time.Now()))
+		return err
+	}
+	var ev string
+	err := s.wdb.QueryRow(`SELECT COALESCE(evidence,'') FROM watchlist_hits WHERE rule_id = ? AND target_id = ? AND host = ?`, ruleID, targetID, h).Scan(&ev)
+	if err == sql.ErrNoRows {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(ev) == "" {
+		_, err = s.wdb.Exec(`DELETE FROM watchlist_hits WHERE rule_id = ? AND target_id = ? AND host = ?`, ruleID, targetID, h)
+		return err
+	}
+	_, err = s.wdb.Exec(`UPDATE watchlist_hits SET suppressed = 0 WHERE rule_id = ? AND target_id = ? AND host = ?`, ruleID, targetID, h)
 	return err
 }
 
@@ -612,16 +699,29 @@ func (s *Store) UpsertWatchlistHits(hits []WatchlistHitRecord) error {
 	}
 	defer tx.Rollback()
 	stmt, err := tx.Prepare(`
-		INSERT INTO watchlist_hits (rule_id, target_id, host, match_source, evidence, matched_at)
-		VALUES (?, ?, ?, ?, ?, ?)
+		INSERT INTO watchlist_hits (rule_id, target_id, host, match_source, evidence, evidence_detail, suppressed, matched_at)
+		VALUES (?, ?, ?, ?, ?, ?, 0, ?)
 		ON CONFLICT(rule_id, target_id, host) DO UPDATE SET
 			match_source = CASE
+				WHEN watchlist_hits.suppressed = 1 THEN watchlist_hits.match_source
 				WHEN watchlist_hits.match_source = excluded.match_source THEN excluded.match_source
 				WHEN watchlist_hits.match_source = 'both' OR excluded.match_source = 'both' THEN 'both'
 				ELSE 'both'
 			END,
-			evidence = CASE WHEN excluded.evidence != '' THEN excluded.evidence ELSE watchlist_hits.evidence END,
-			matched_at = excluded.matched_at
+			evidence = CASE
+				WHEN watchlist_hits.suppressed = 1 THEN watchlist_hits.evidence
+				WHEN excluded.evidence != '' THEN excluded.evidence
+				ELSE watchlist_hits.evidence
+			END,
+			evidence_detail = CASE
+				WHEN watchlist_hits.suppressed = 1 THEN watchlist_hits.evidence_detail
+				WHEN excluded.evidence_detail != '' THEN excluded.evidence_detail
+				ELSE watchlist_hits.evidence_detail
+			END,
+			matched_at = CASE
+				WHEN watchlist_hits.suppressed = 1 THEN watchlist_hits.matched_at
+				ELSE excluded.matched_at
+			END
 	`)
 	if err != nil {
 		return err
@@ -632,7 +732,7 @@ func (s *Store) UpsertWatchlistHits(hits []WatchlistHitRecord) error {
 		if src == "" {
 			src = "probe"
 		}
-		if _, err := stmt.Exec(h.RuleID, h.TargetID, h.Host, src, h.Evidence, dbTimeOrNow(h.MatchedAt)); err != nil {
+		if _, err := stmt.Exec(h.RuleID, h.TargetID, h.Host, src, h.Evidence, h.EvidenceDetail, dbTimeOrNow(h.MatchedAt)); err != nil {
 			return err
 		}
 	}
@@ -650,7 +750,7 @@ func (s *Store) ListWatchlistHits(ruleID, targetID int64) (map[string]WatchlistH
 		conds = append(conds, "target_id = ?")
 		args = append(args, targetID)
 	}
-	q := `SELECT rule_id, target_id, host, COALESCE(match_source,'probe'), COALESCE(evidence,''), matched_at FROM watchlist_hits`
+	q := `SELECT rule_id, target_id, host, COALESCE(match_source,'probe'), COALESCE(evidence,''), COALESCE(evidence_detail,''), COALESCE(suppressed,0), matched_at FROM watchlist_hits`
 	if len(conds) > 0 {
 		q += ` WHERE ` + strings.Join(conds, " AND ")
 	}
@@ -662,10 +762,12 @@ func (s *Store) ListWatchlistHits(ruleID, targetID int64) (map[string]WatchlistH
 	out := make(map[string]WatchlistHitRecord)
 	for rows.Next() {
 		var h WatchlistHitRecord
+		var sup int
 		var ts sql.NullString
-		if err := rows.Scan(&h.RuleID, &h.TargetID, &h.Host, &h.MatchSource, &h.Evidence, &ts); err != nil {
+		if err := rows.Scan(&h.RuleID, &h.TargetID, &h.Host, &h.MatchSource, &h.Evidence, &h.EvidenceDetail, &sup, &ts); err != nil {
 			return nil, err
 		}
+		h.Suppressed = sup == 1
 		if ts.Valid {
 			h.MatchedAt = parseWatchlistTime(ts.String)
 		}
@@ -715,9 +817,17 @@ func assetPortOf(a model.Asset) string {
 // EvaluateWatchlistRule tests passive asset attributes against a rule's configured matchers.
 // Returns (matched, evidence). An empty rule (no passive matchers) never matches passively.
 func EvaluateWatchlistRule(rule model.WatchlistRule, a model.Asset) (bool, string) {
+	ok, ev, _ := EvaluateWatchlistRuleWithConfidence(rule, a)
+	return ok, ev
+}
+
+// EvaluateWatchlistRuleWithConfidence evaluates passive rule matchers and classifies confidence:
+// high (favicon hit, or match_mode=all with >=2 dims, or tech+title), medium (tech/title/server/banner),
+// low (host or port only).
+func EvaluateWatchlistRuleWithConfidence(rule model.WatchlistRule, a model.Asset) (bool, string, string) {
 	type check struct {
-		label string
-		hit   bool
+		label  string
+		hit    bool
 		detail string
 	}
 	var checks []check
@@ -775,34 +885,37 @@ func EvaluateWatchlistRule(rule model.WatchlistRule, a model.Asset) (bool, strin
 	}
 
 	if len(checks) == 0 {
-		return false, ""
+		return false, "", ""
 	}
 	if exclTokens := splitWatchlistTokens(rule.ExcludeKeywords); len(exclTokens) > 0 {
 		blob := strings.ToLower(a.Title + " " + a.TechStack + " " + a.Banner + " " + a.Host)
 		for _, ex := range exclTokens {
 			if strings.Contains(blob, strings.ToLower(ex)) {
-				return false, ""
+				return false, "", ""
 			}
 		}
 	}
 	var evidences []string
+	hitLabels := map[string]bool{}
 	hitCount := 0
 	for _, c := range checks {
 		if c.hit {
 			hitCount++
+			hitLabels[c.label] = true
 			evidences = append(evidences, c.detail)
 		}
 	}
-	if rule.MatchMode == "all" {
-		if hitCount == len(checks) {
-			return true, strings.Join(evidences, "；")
-		}
-		return false, ""
+	matched := (rule.MatchMode == "all" && hitCount == len(checks)) || (rule.MatchMode != "all" && hitCount > 0)
+	if !matched {
+		return false, "", ""
 	}
-	if hitCount > 0 {
-		return true, strings.Join(evidences, "；")
+	conf := "low"
+	if hitLabels["Favicon"] || (rule.MatchMode == "all" && hitCount >= 2) || (hitLabels["指纹"] && hitLabels["标题"]) {
+		conf = "high"
+	} else if hitLabels["指纹"] || hitLabels["标题"] || hitLabels["Server"] || hitLabels["Banner"] {
+		conf = "medium"
 	}
-	return false, ""
+	return true, strings.Join(evidences, "；"), conf
 }
 
 func severityRank(sev string) int {
@@ -816,12 +929,40 @@ func severityRank(sev string) int {
 	}
 }
 
+func confidenceRank(c string) int {
+	switch c {
+	case "high":
+		return 0
+	case "medium":
+		return 1
+	default:
+		return 2
+	}
+}
+
+func confidenceAllowed(c, filter string) bool {
+	switch filter {
+	case "", "all":
+		return true
+	case "high":
+		return c == "high"
+	case "medium_up":
+		return c == "high" || c == "medium"
+	case "medium":
+		return c == "medium"
+	case "low":
+		return c == "low"
+	default:
+		return true
+	}
+}
+
 // ScreenWatchlist screens stored assets across target(s) against one or all enabled watchlist rules,
-// merging persisted active-probe hits with instant passive attribute matches.
-func (s *Store) ScreenWatchlist(ruleID, targetID int64, onlineOnly, hideIgnored bool, testStatus, q string) ([]model.WatchlistMatch, map[int64]int, error) {
+// merging persisted active-probe hits with instant passive attribute matches and handling false-positive suppression.
+func (s *Store) ScreenWatchlist(ruleID, targetID int64, onlineOnly, hideIgnored bool, testStatus, confidenceFilter string, showSuppressed bool, q string) ([]model.WatchlistMatch, map[int64]int, int, error) {
 	allRules, err := s.ListWatchlistRules()
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, 0, err
 	}
 	var activeRules []model.WatchlistRule
 	for _, r := range allRules {
@@ -836,7 +977,7 @@ func (s *Store) ScreenWatchlist(ruleID, targetID int64, onlineOnly, hideIgnored 
 
 	targets, err := s.ListTargets()
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, 0, err
 	}
 	targetNames := make(map[int64]string, len(targets))
 	for _, t := range targets {
@@ -845,18 +986,18 @@ func (s *Store) ScreenWatchlist(ruleID, targetID int64, onlineOnly, hideIgnored 
 
 	assets, err := s.GetAssetsByTarget(targetID)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, 0, err
 	}
 	hitsMap, err := s.ListWatchlistHits(0, targetID)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, 0, err
 	}
 
 	lowQ := strings.ToLower(strings.TrimSpace(q))
 	counts := make(map[int64]int, len(allRules))
+	suppressedCount := 0
 	matches := make([]model.WatchlistMatch, 0)
 
-	// Evaluate per-rule counts across all rules (filtered by targetID, onlineOnly, hideIgnored).
 	for _, r := range allRules {
 		for _, a := range assets {
 			if a.IsExternalVPN || a.ServiceState == model.ServiceStateWildcard {
@@ -868,11 +1009,17 @@ func (s *Store) ScreenWatchlist(ruleID, targetID int64, onlineOnly, hideIgnored 
 			if hideIgnored && a.Ignored {
 				continue
 			}
-			pHit, pEv := EvaluateWatchlistRule(r, a)
+			pHit, pEv, pConf := EvaluateWatchlistRuleWithConfidence(r, a)
 			hKey := fmt.Sprintf("%d|%d|%s", r.ID, a.TargetID, a.Host)
-			rec, hasProbe := hitsMap[hKey]
-			if !pHit && !hasProbe {
+			rec, hasRec := hitsMap[hKey]
+			isSuppressed := hasRec && rec.Suppressed
+			hasProbe := hasRec && !isSuppressed && strings.TrimSpace(rec.Evidence) != ""
+			hasActiveHit := pHit || hasProbe
+			if !hasActiveHit && !isSuppressed {
 				continue
+			}
+			if isSuppressed {
+				suppressedCount++
 			}
 			if testStatus != "" && testStatus != "all" {
 				if testStatus == "untested" && a.TestStatus != "" {
@@ -881,30 +1028,16 @@ func (s *Store) ScreenWatchlist(ruleID, targetID int64, onlineOnly, hideIgnored 
 					continue
 				}
 			}
-			if lowQ != "" {
-				blob := strings.ToLower(a.Host + " " + a.Title + " " + a.TechStack + " " + a.FaviconHash + " " + targetNames[a.TargetID] + " " + r.Name + " " + pEv + " " + rec.Evidence)
-				if !strings.Contains(blob, lowQ) {
-					continue
-				}
-			}
-			counts[r.ID]++
 
-			// Only emit detailed rows for the selected rule (or all enabled rules when ruleID==0).
-			emit := false
-			for _, ar := range activeRules {
-				if ar.ID == r.ID {
-					emit = true
-					break
-				}
-			}
-			if !emit {
-				continue
-			}
 			src := "passive"
 			ev := pEv
+			detail := ""
+			conf := pConf
 			matchedAt := ""
 			if hasProbe && pHit {
 				src = "both"
+				conf = "high"
+				detail = rec.EvidenceDetail
 				if rec.Evidence != "" && pEv != "" && !strings.Contains(rec.Evidence, pEv) {
 					ev = pEv + " ｜ " + rec.Evidence
 				} else if rec.Evidence != "" {
@@ -918,21 +1051,69 @@ func (s *Store) ScreenWatchlist(ruleID, targetID int64, onlineOnly, hideIgnored 
 				if src == "" {
 					src = "probe"
 				}
+				conf = "high"
 				ev = rec.Evidence
+				detail = rec.EvidenceDetail
+				if !rec.MatchedAt.IsZero() {
+					matchedAt = rec.MatchedAt.UTC().Format(time.RFC3339)
+				}
+			} else if isSuppressed {
+				if rec.Evidence != "" {
+					ev = rec.Evidence
+					detail = rec.EvidenceDetail
+				}
+				if conf == "" {
+					conf = "low"
+				}
 				if !rec.MatchedAt.IsZero() {
 					matchedAt = rec.MatchedAt.UTC().Format(time.RFC3339)
 				}
 			}
+
+			if lowQ != "" {
+				blob := strings.ToLower(a.Host + " " + a.Title + " " + a.TechStack + " " + a.FaviconHash + " " + targetNames[a.TargetID] + " " + r.Name + " " + pEv + " " + rec.Evidence)
+				if !strings.Contains(blob, lowQ) {
+					continue
+				}
+			}
+
+			if !isSuppressed && confidenceAllowed(conf, confidenceFilter) {
+				counts[r.ID]++
+			}
+
+			if showSuppressed && !isSuppressed {
+				continue
+			}
+			if !showSuppressed && isSuppressed {
+				continue
+			}
+			if !showSuppressed && !confidenceAllowed(conf, confidenceFilter) {
+				continue
+			}
+
+			emit := false
+			for _, ar := range activeRules {
+				if ar.ID == r.ID {
+					emit = true
+					break
+				}
+			}
+			if !emit {
+				continue
+			}
 			matches = append(matches, model.WatchlistMatch{
-				RuleID:      r.ID,
-				RuleName:    r.Name,
-				Category:    r.Category,
-				Severity:    r.Severity,
-				TargetName:  targetNames[a.TargetID],
-				MatchSource: src,
-				Evidence:    ev,
-				MatchedAt:   matchedAt,
-				Asset:       a,
+				RuleID:         r.ID,
+				RuleName:       r.Name,
+				Category:       r.Category,
+				Severity:       r.Severity,
+				TargetName:     targetNames[a.TargetID],
+				MatchSource:    src,
+				Confidence:     conf,
+				Evidence:       ev,
+				EvidenceDetail: detail,
+				Suppressed:     isSuppressed,
+				MatchedAt:      matchedAt,
+				Asset:          a,
 			})
 		}
 	}
@@ -942,6 +1123,10 @@ func (s *Store) ScreenWatchlist(ruleID, targetID int64, onlineOnly, hideIgnored 
 		if si != sj {
 			return si < sj
 		}
+		ci, cj := confidenceRank(matches[i].Confidence), confidenceRank(matches[j].Confidence)
+		if ci != cj {
+			return ci < cj
+		}
 		if matches[i].Asset.EffectiveOnline != matches[j].Asset.EffectiveOnline {
 			return matches[i].Asset.EffectiveOnline
 		}
@@ -950,7 +1135,7 @@ func (s *Store) ScreenWatchlist(ruleID, targetID int64, onlineOnly, hideIgnored 
 		}
 		return matches[i].RuleName < matches[j].RuleName
 	})
-	return matches, counts, nil
+	return matches, counts, suppressedCount, nil
 }
 
 // ScreenAdHocWatchlist evaluates an unsaved temporary rule against stored assets in memory.
@@ -985,7 +1170,7 @@ func (s *Store) ScreenAdHocWatchlist(rule model.WatchlistRule, targetID int64, o
 		if hideIgnored && a.Ignored {
 			continue
 		}
-		ok, ev := EvaluateWatchlistRule(rule, a)
+		ok, ev, conf := EvaluateWatchlistRuleWithConfidence(rule, a)
 		if !ok {
 			continue
 		}
@@ -1006,6 +1191,7 @@ func (s *Store) ScreenAdHocWatchlist(rule model.WatchlistRule, targetID int64, o
 			Severity:    rule.Severity,
 			TargetName:  targetNames[a.TargetID],
 			MatchSource: "passive",
+			Confidence:  conf,
 			Evidence:    ev,
 			Asset:       a,
 		})
