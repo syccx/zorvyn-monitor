@@ -93,6 +93,43 @@ func (s *Store) migrate() error {
 		PRIMARY KEY (target_id, host)
 	);
 
+	CREATE TABLE IF NOT EXISTS watchlist_rules (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		builtin_key TEXT UNIQUE,
+		name TEXT NOT NULL,
+		category TEXT DEFAULT '通用组件',
+		description TEXT DEFAULT '',
+		severity TEXT DEFAULT 'warning',
+		enabled INTEGER DEFAULT 1,
+		alert_on_match INTEGER DEFAULT 1,
+		builtin INTEGER DEFAULT 0,
+		match_mode TEXT DEFAULT 'any',
+		tech_keywords TEXT DEFAULT '',
+		title_keywords TEXT DEFAULT '',
+		favicon_hashes TEXT DEFAULT '',
+		server_keywords TEXT DEFAULT '',
+		banner_keywords TEXT DEFAULT '',
+		host_keywords TEXT DEFAULT '',
+		ports TEXT DEFAULT '',
+		probe_path TEXT DEFAULT '',
+		probe_status_codes TEXT DEFAULT '',
+		probe_body_keywords TEXT DEFAULT '',
+		probe_header_keywords TEXT DEFAULT '',
+		created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+		updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+	);
+
+	CREATE TABLE IF NOT EXISTS watchlist_hits (
+		rule_id INTEGER NOT NULL,
+		target_id INTEGER NOT NULL,
+		host TEXT NOT NULL,
+		match_source TEXT DEFAULT 'probe',
+		evidence TEXT DEFAULT '',
+		matched_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+		PRIMARY KEY (rule_id, target_id, host)
+	);
+	CREATE INDEX IF NOT EXISTS idx_watchlist_hits_target ON watchlist_hits(target_id, host);
+
 	CREATE INDEX IF NOT EXISTS idx_events_target_time ON asset_events(target_id, created_at DESC);
 	CREATE INDEX IF NOT EXISTS idx_events_target_id ON asset_events(target_id, id DESC);
 	CREATE INDEX IF NOT EXISTS idx_events_dedup ON asset_events(target_id, host, event_type, created_at DESC);
@@ -176,6 +213,9 @@ func (s *Store) migrate() error {
 		return fmt.Errorf("normalize timestamps: %w", err)
 	}
 	s.initAssetsFTS()
+	if err := s.seedBuiltinWatchlistRules(); err != nil {
+		return fmt.Errorf("seed watchlist rules: %w", err)
+	}
 	return nil
 }
 

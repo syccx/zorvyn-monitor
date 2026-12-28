@@ -81,6 +81,14 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/edu/directory", s.handleEduDirectory)
 	mux.HandleFunc("POST /api/edu/resolve", s.handleEduResolve)
 	mux.HandleFunc("POST /api/edu/import", s.handleEduImport)
+	mux.HandleFunc("GET /api/watchlist/rules", s.handleListWatchlistRules)
+	mux.HandleFunc("POST /api/watchlist/rules", s.handleCreateWatchlistRule)
+	mux.HandleFunc("PUT /api/watchlist/rules/{id}", s.handleUpdateWatchlistRule)
+	mux.HandleFunc("DELETE /api/watchlist/rules/{id}", s.handleDeleteWatchlistRule)
+	mux.HandleFunc("GET /api/watchlist/scan", s.handleWatchlistScan)
+	mux.HandleFunc("POST /api/watchlist/probe", s.handleWatchlistProbeStart)
+	mux.HandleFunc("GET /api/watchlist/probe/status", s.handleWatchlistProbeStatus)
+	mux.HandleFunc("POST /api/watchlist/probe/cancel", s.handleWatchlistProbeCancel)
 
 	mux.HandleFunc("GET /screenshots/{name}", s.handleServeScreenshot)
 	mux.HandleFunc("GET /screenshots/", func(w http.ResponseWriter, r *http.Request) {

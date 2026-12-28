@@ -612,6 +612,9 @@ func (s *Store) ResetTargetBaseline(targetID int64) (int64, error) {
 	if _, err := tx.Exec(`DELETE FROM seen_hosts WHERE target_id = ?`, targetID); err != nil {
 		return 0, err
 	}
+	if _, err := tx.Exec(`DELETE FROM watchlist_hits WHERE target_id = ?`, targetID); err != nil {
+		return 0, err
+	}
 	return deleted, tx.Commit()
 }
 

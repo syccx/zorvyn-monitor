@@ -236,3 +236,37 @@ func TestLastScansPersistedAndPurgeTargetState(t *testing.T) {
 		t.Fatalf("PurgeTargetState failed: has7=%v has8=%v", has7, has8)
 	}
 }
+
+func TestEvaluateWatchlistForScanDedup(t *testing.T) {
+	st, err := store.New(filepath.Join(t.TempDir(), "wl_sched.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	target := &model.Target{Name: "t", RootDomain: "wlsched.edu.cn", Enabled: true}
+	if err := st.CreateTarget(target); err != nil {
+		t.Fatal(err)
+	}
+	sched := New(st, collector.New(2))
+	assets := []model.Asset{
+		{TargetID: target.ID, Host: "nacos.wlsched.edu.cn:8848", Online: true, EffectiveOnline: true, Title: "Nacos", TechStack: "Nacos"},
+	}
+
+	evs1, hits1 := sched.evaluateWatchlistForScan(target.ID, assets)
+	if len(evs1) == 0 || len(hits1) == 0 {
+		t.Fatalf("expected WATCHLIST_MATCH on first sighting, got evs=%d hits=%d", len(evs1), len(hits1))
+	}
+	if evs1[0].EventType != model.EventWatchlistMatch {
+		t.Fatalf("unexpected event type: %s", evs1[0].EventType)
+	}
+	if err := st.UpsertWatchlistHits(hits1); err != nil {
+		t.Fatal(err)
+	}
+
+	// Second scan must not emit duplicate WATCHLIST_MATCH alert for the same (rule, target, host).
+	evs2, _ := sched.evaluateWatchlistForScan(target.ID, assets)
+	if len(evs2) != 0 {
+		t.Fatalf("expected 0 duplicate WATCHLIST_MATCH events on second scan, got %d", len(evs2))
+	}
+}

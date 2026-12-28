@@ -331,6 +331,7 @@ func (s *Store) DeleteTarget(id int64) error {
 		`DELETE FROM asset_events WHERE target_id = ?`,
 		`DELETE FROM assets WHERE target_id = ?`,
 		`DELETE FROM seen_hosts WHERE target_id = ?`,
+		`DELETE FROM watchlist_hits WHERE target_id = ?`,
 		`DELETE FROM targets WHERE id = ?`,
 	} {
 		if _, err := tx.Exec(q, id); err != nil {

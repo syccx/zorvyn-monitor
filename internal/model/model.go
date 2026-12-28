@@ -137,8 +137,9 @@ const (
 	EventAssetOffline  EventType = "ASSET_OFFLINE"
 	EventAssetOnline   EventType = "ASSET_ONLINE"
 	EventDanglingCNAME EventType = "DANGLING_CNAME"
-	EventExposureRisk  EventType = "EXPOSURE_RISK" // 新出现的高危暴露（如非 Web 高危服务暴露、边缘高危入口突增）
-	EventWildcardZone  EventType = "WILDCARD_ZONE" // 检测到泛解析通配符区域，随机子域均为占位主机（已剔除）
+	EventExposureRisk   EventType = "EXPOSURE_RISK"   // 新出现的高危暴露（如非 Web 高危服务暴露、边缘高危入口突增）
+	EventWildcardZone   EventType = "WILDCARD_ZONE"   // 检测到泛解析通配符区域，随机子域均为占位主机（已剔除）
+	EventWatchlistMatch EventType = "WATCHLIST_MATCH" // 命中通杀组件检测规则
 )
 
 type AssetEvent struct {
@@ -169,4 +170,45 @@ type ScanSummary struct {
 	FinishedAt     string `json:"finished_at"`
 	DurationSec    int64  `json:"duration_sec,omitempty"`
 	StartedAtLabel string `json:"started_at,omitempty"`
+}
+
+// WatchlistRule defines a reusable rule for cross-target universal component detection.
+type WatchlistRule struct {
+	ID                  int64     `json:"id"`
+	BuiltinKey          string    `json:"builtin_key,omitempty"`
+	Name                string    `json:"name"`
+	Category            string    `json:"category"`
+	Description         string    `json:"description"`
+	Severity            string    `json:"severity"` // critical | warning | info
+	Enabled             bool      `json:"enabled"`
+	AlertOnMatch        bool      `json:"alert_on_match"`
+	Builtin             bool      `json:"builtin"`
+	MatchMode           string    `json:"match_mode"` // any | all
+	TechKeywords        string    `json:"tech_keywords"`
+	TitleKeywords       string    `json:"title_keywords"`
+	FaviconHashes       string    `json:"favicon_hashes"`
+	ServerKeywords      string    `json:"server_keywords"`
+	BannerKeywords      string    `json:"banner_keywords"`
+	HostKeywords        string    `json:"host_keywords"`
+	Ports               string    `json:"ports"`
+	ProbePath           string    `json:"probe_path"`
+	ProbeStatusCodes    string    `json:"probe_status_codes"`
+	ProbeBodyKeywords   string    `json:"probe_body_keywords"`
+	ProbeHeaderKeywords string    `json:"probe_header_keywords"`
+	HitCount            int       `json:"hit_count"`
+	CreatedAt           time.Time `json:"created_at"`
+	UpdatedAt           time.Time `json:"updated_at"`
+}
+
+// WatchlistMatch represents an asset matched by a watchlist rule (passive, probe, or both).
+type WatchlistMatch struct {
+	RuleID      int64  `json:"rule_id"`
+	RuleName    string `json:"rule_name"`
+	Category    string `json:"category"`
+	Severity    string `json:"severity"`
+	TargetName  string `json:"target_name"`
+	MatchSource string `json:"match_source"` // passive | probe | both
+	Evidence    string `json:"evidence"`
+	MatchedAt   string `json:"matched_at,omitempty"`
+	Asset       Asset  `json:"asset"`
 }

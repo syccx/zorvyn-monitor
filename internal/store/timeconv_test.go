@@ -23,9 +23,10 @@ func TestTimestampCanonicalizationAndMixedFormats(t *testing.T) {
 	// Event B: 2 hours ago, stored as UTC CURRENT_TIMESTAMP-like naive string
 	// Event C: 30 days ago, stored in legacy format
 	tnow := time.Now()
-	legacyLocal := tnow.Add(-2*time.Hour).Format("2006-01-02 15:04:05.999999999") + " +0800 CST m=+116.439042901"
+	cst := time.FixedZone("CST", 8*3600)
+	legacyLocal := tnow.In(cst).Add(-2*time.Hour).Format("2006-01-02 15:04:05.999999999") + " +0800 CST m=+116.439042901"
 	naiveUTC := tnow.UTC().Add(-2 * time.Hour).Format("2006-01-02 15:04:05")
-	veryOld := tnow.AddDate(0, 0, -30).Format("2006-01-02 15:04:05") + " +0800 CST"
+	veryOld := tnow.In(cst).AddDate(0, 0, -30).Format("2006-01-02 15:04:05") + " +0800 CST"
 
 	tgt := &model.Target{Name: "t", RootDomain: "ts-test.example.com", Enabled: true}
 	if err := st.CreateTarget(tgt); err != nil {

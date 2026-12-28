@@ -49,6 +49,9 @@ type Scheduler struct {
 	// returned a gateway-noise state (proxy_default / unconfigured / soft_404). Key is
 	// targetID + "|" + host; bounded in memory, used only to debounce transient flaps.
 	flapRounds map[string]int
+	wlMu       sync.Mutex
+	wlStatus   WatchlistProbeStatus
+	wlCancel   context.CancelFunc
 }
 
 const (
@@ -804,6 +807,7 @@ func (s *Scheduler) runTargetReserved(parentCtx context.Context, targetID int64)
 	isFirstScan := target.LastScanAt == nil
 	var events []model.AssetEvent
 	var retestHosts []string
+	var wlHits []store.WatchlistHitRecord
 	if !isFirstScan {
 		// Debounce single-round gateway-noise state flaps on previously effective business
 		// assets BEFORE diffing so neither fake STATUS_CHANGE/TITLE_CHANGE events nor DB
@@ -845,6 +849,11 @@ func (s *Scheduler) runTargetReserved(parentCtx context.Context, targetID int64)
 		// Wildcard DNS zones are reported only on subsequent inspection rounds (never on
 		// the first baseline scan, where every zone would look like a "new" finding).
 		events = append(events, s.buildWildcardZoneEvents(targetID, currAssets)...)
+		wlEvents, newWlHits := s.evaluateWatchlistForScan(targetID, currAssets)
+		if len(wlEvents) > 0 {
+			events = append(events, wlEvents...)
+		}
+		wlHits = newWlHits
 	}
 
 	// Mark dormant state on consecutive unresolved assets so future scans re-probe them less frequently.
@@ -870,6 +879,11 @@ func (s *Scheduler) runTargetReserved(parentCtx context.Context, targetID int64)
 	if err := s.store.SaveScanBatch(targetID, currAssets, events, now); err != nil {
 		log.Printf("[scan] save batch error for %s: %v", target.RootDomain, err)
 		return err
+	}
+	if len(wlHits) > 0 {
+		if err := s.store.UpsertWatchlistHits(wlHits); err != nil {
+			log.Printf("[watchlist] save scan hits error for %s: %v", target.RootDomain, err)
+		}
 	}
 	if len(retestHosts) > 0 {
 		if flipped, err := s.store.MarkHostsRetest(targetID, retestHosts); err != nil {

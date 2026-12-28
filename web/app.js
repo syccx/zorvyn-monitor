@@ -1,7 +1,7 @@
 const { createApp, ref, computed, watch, nextTick, onMounted, onBeforeUnmount } = Vue;
 createApp({
   setup() {
-    const validTabs = ['overview', 'edu', 'events', 'assets', 'edge', 'plugins'];
+    const validTabs = ['overview', 'edu', 'events', 'assets', 'edge', 'watchlist', 'plugins'];
     // Restore view state from URL query so refresh / share links keep context
     const initParams = new URLSearchParams(window.location.search);
     const initTab = initParams.get('tab');
@@ -102,6 +102,267 @@ createApp({
     const batchNotesModalOpen = ref(false);
     const batchNotesDraft = ref('');
     const batchNotesMode = ref('replace');
+
+    // Watchlist (Universal Component Detection) state
+    const watchlistRules = ref([]);
+    const watchlistMatches = ref([]);
+    const watchlistCounts = ref({});
+    const watchlistLoading = ref(false);
+    const watchlistSelectedRuleId = ref(0);
+    const watchlistCategoryFilter = ref('all');
+    const watchlistOnlineOnly = ref(true);
+    const watchlistHideIgnored = ref(true);
+    const watchlistTestFilter = ref('all');
+    const watchlistQuery = ref('');
+    const watchlistProbeStatus = ref({ running: false, total: 0, checked: 0, matched: 0 });
+    const watchlistRuleModalOpen = ref(false);
+    const watchlistEditingId = ref(0);
+    const watchlistForm = ref({
+      name: '', category: '通用组件', description: '', severity: 'warning',
+      enabled: true, alert_on_match: true, match_mode: 'any',
+      tech_keywords: '', title_keywords: '', favicon_hashes: '',
+      server_keywords: '', banner_keywords: '', host_keywords: '', ports: '',
+      probe_path: '', probe_status_codes: '200', probe_body_keywords: '', probe_header_keywords: ''
+    });
+    let wlPollTimer = null;
+
+    const watchlistCategories = computed(() => {
+      const s = new Set(['all']);
+      for (const r of watchlistRules.value) if (r.category) s.add(r.category);
+      return [...s];
+    });
+    const filteredWatchlistRules = computed(() => {
+      if (watchlistCategoryFilter.value === 'all') return watchlistRules.value;
+      return watchlistRules.value.filter(r => r.category === watchlistCategoryFilter.value);
+    });
+    const selectedWatchlistRule = computed(() => {
+      if (!watchlistSelectedRuleId.value) return null;
+      return watchlistRules.value.find(r => r.id === watchlistSelectedRuleId.value) || null;
+    });
+    const watchlistTotalHits = computed(() => {
+      const uniq = new Set();
+      for (const m of watchlistMatches.value) uniq.add(m.asset.id);
+      if (uniq.size > 0) return uniq.size;
+      let sum = 0;
+      for (const r of watchlistRules.value) sum += (watchlistCounts.value[r.id] ?? r.hit_count ?? 0);
+      return sum;
+    });
+    const watchlistMatchAssetIds = computed(() => watchlistMatches.value.map(m => m.asset.id));
+    const isWatchlistAllSelected = computed(() =>
+      watchlistMatches.value.length > 0 && watchlistMatches.value.every(m => selectedAssetIds.value.includes(m.asset.id))
+    );
+
+    function toggleWatchlistSelectAll(checked) {
+      const set = new Set(selectedAssetIds.value);
+      for (const m of watchlistMatches.value) {
+        if (checked) set.add(m.asset.id); else set.delete(m.asset.id);
+      }
+      selectedAssetIds.value = [...set];
+    }
+
+    async function loadWatchlistRules() {
+      try {
+        const tid = selectedTargetId.value;
+        const qs = tid > 0 ? `?target_id=${tid}` : '';
+        const list = await apiJSON('/api/watchlist/rules' + qs);
+        watchlistRules.value = Array.isArray(list) ? list : [];
+      } catch (e) {
+        showToast('加载通杀规则失败：' + e.message, true);
+      }
+    }
+
+    async function loadWatchlistScan() {
+      watchlistLoading.value = true;
+      try {
+        const p = new URLSearchParams();
+        if (watchlistSelectedRuleId.value > 0) p.set('rule_id', watchlistSelectedRuleId.value);
+        if (selectedTargetId.value > 0) p.set('target_id', selectedTargetId.value);
+        p.set('online_only', watchlistOnlineOnly.value ? '1' : '0');
+        p.set('hide_ignored', watchlistHideIgnored.value ? '1' : '0');
+        if (watchlistTestFilter.value && watchlistTestFilter.value !== 'all') p.set('test_status', watchlistTestFilter.value);
+        if (watchlistQuery.value.trim()) p.set('q', watchlistQuery.value.trim());
+        const res = await apiJSON('/api/watchlist/scan?' + p.toString());
+        watchlistMatches.value = Array.isArray(res.matches) ? res.matches : [];
+        watchlistCounts.value = (res.counts && typeof res.counts === 'object') ? res.counts : {};
+      } catch (e) {
+        showToast('筛选通杀资产失败：' + e.message, true);
+      } finally {
+        watchlistLoading.value = false;
+      }
+    }
+
+    async function loadWatchlistAll() {
+      await Promise.all([loadWatchlistRules(), loadWatchlistScan(), pollWatchlistProbeStatus()]);
+    }
+
+    function selectWatchlistRule(id) {
+      watchlistSelectedRuleId.value = id;
+      selectedAssetIds.value = [];
+      loadWatchlistScan();
+    }
+
+    function openCreateWatchlistRule() {
+      watchlistEditingId.value = 0;
+      watchlistForm.value = {
+        name: '', category: '通用组件', description: '', severity: 'warning',
+        enabled: true, alert_on_match: true, match_mode: 'any',
+        tech_keywords: '', title_keywords: '', favicon_hashes: '',
+        server_keywords: '', banner_keywords: '', host_keywords: '', ports: '',
+        probe_path: '', probe_status_codes: '200', probe_body_keywords: '', probe_header_keywords: ''
+      };
+      watchlistRuleModalOpen.value = true;
+    }
+
+    function openEditWatchlistRule(r) {
+      watchlistEditingId.value = r.id;
+      watchlistForm.value = {
+        name: r.name || '', category: r.category || '通用组件', description: r.description || '',
+        severity: r.severity || 'warning', enabled: !!r.enabled, alert_on_match: !!r.alert_on_match,
+        match_mode: r.match_mode || 'any',
+        tech_keywords: r.tech_keywords || '', title_keywords: r.title_keywords || '',
+        favicon_hashes: r.favicon_hashes || '', server_keywords: r.server_keywords || '',
+        banner_keywords: r.banner_keywords || '', host_keywords: r.host_keywords || '', ports: r.ports || '',
+        probe_path: r.probe_path || '', probe_status_codes: r.probe_status_codes || '',
+        probe_body_keywords: r.probe_body_keywords || '', probe_header_keywords: r.probe_header_keywords || ''
+      };
+      watchlistRuleModalOpen.value = true;
+    }
+
+    async function saveWatchlistRule() {
+      if (!watchlistForm.value.name.trim()) return showToast('请填写规则名称', true);
+      try {
+        if (watchlistEditingId.value > 0) {
+          await apiJSON(`/api/watchlist/rules/${watchlistEditingId.value}`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(watchlistForm.value),
+          });
+          showToast('通杀规则已更新');
+        } else {
+          await apiJSON('/api/watchlist/rules', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(watchlistForm.value),
+          });
+          showToast('通杀规则已创建');
+        }
+        watchlistRuleModalOpen.value = false;
+        await loadWatchlistAll();
+      } catch (e) {
+        showToast('保存规则失败：' + e.message, true);
+      }
+    }
+
+    async function toggleWatchlistRuleFlag(r, field) {
+      const updated = { ...r, [field]: !r[field] };
+      try {
+        await apiJSON(`/api/watchlist/rules/${r.id}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(updated),
+        });
+        await loadWatchlistAll();
+      } catch (e) {
+        showToast('更新规则失败：' + e.message, true);
+      }
+    }
+
+    async function deleteWatchlistRule(r) {
+      if (!confirm(`确认删除通杀规则「${r.name}」及其路径核验记录？`)) return;
+      try {
+        await apiJSON(`/api/watchlist/rules/${r.id}`, { method: 'DELETE' });
+        if (watchlistSelectedRuleId.value === r.id) watchlistSelectedRuleId.value = 0;
+        showToast('通杀规则已删除');
+        await loadWatchlistAll();
+      } catch (e) {
+        showToast('删除规则失败：' + e.message, true);
+      }
+    }
+
+    async function pollWatchlistProbeStatus() {
+      try {
+        const st = await apiJSON('/api/watchlist/probe/status');
+        watchlistProbeStatus.value = st || { running: false };
+        if (st && st.running) {
+          if (!wlPollTimer) {
+            wlPollTimer = setInterval(async () => {
+              try {
+                const s = await apiJSON('/api/watchlist/probe/status');
+                watchlistProbeStatus.value = s || { running: false };
+                if (!s || !s.running) {
+                  clearInterval(wlPollTimer);
+                  wlPollTimer = null;
+                  await loadWatchlistAll();
+                  showToast(`路径核验完成：共核验 ${s.checked || 0} 个，命中 ${s.matched || 0} 个`);
+                }
+              } catch (_) {}
+            }, 1500);
+          }
+        } else if (wlPollTimer) {
+          clearInterval(wlPollTimer);
+          wlPollTimer = null;
+        }
+      } catch (_) {}
+    }
+
+    async function startWatchlistProbe(rule) {
+      const r = rule || selectedWatchlistRule.value;
+      if (!r) return showToast('请先选择一条配置了探测路径的规则', true);
+      const scope = selectedTargetId.value > 0 ? `当前目标「${scopeLabel.value}」` : '全部已监控目标';
+      if (!confirm(`确认对${scope}的有效在线 Web 资产发起轻量只读 GET 路径核验？\n\n规则：${r.name}\n路径：${r.probe_path}\n（仅只读探测，上限 200 资产，不发送任何攻击载荷）`)) return;
+      try {
+        const st = await apiJSON('/api/watchlist/probe', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ rule_id: r.id, target_id: selectedTargetId.value, limit: 200 }),
+        });
+        watchlistProbeStatus.value = st;
+        showToast(`已启动只读路径核验（待核验 ${st.total || 0} 个）`);
+        await pollWatchlistProbeStatus();
+      } catch (e) {
+        showToast('启动路径核验失败：' + e.message, true);
+      }
+    }
+
+    async function cancelWatchlistProbe() {
+      try {
+        await apiJSON('/api/watchlist/probe/cancel', { method: 'POST' });
+        showToast('已发送停止路径核验信号');
+        setTimeout(() => pollWatchlistProbeStatus(), 500);
+      } catch (e) {
+        showToast('停止失败：' + e.message, true);
+      }
+    }
+
+    function exportWatchlistCSV() {
+      if (!watchlistMatches.value.length) return showToast('当前没有可导出的命中资产', true);
+      const csvSafe = (val) => {
+        let s = String(val == null ? '' : val);
+        if (/^[=+\-@]/.test(s)) s = "'" + s;
+        return '"' + s.replace(/"/g, '""') + '"';
+      };
+      const header = ['Rule', 'Severity', 'Source', 'Target', 'Host', 'Status', 'Title', 'TechStack', 'FaviconHash', 'Evidence', 'TestStatus', 'Notes'];
+      const rows = watchlistMatches.value.map(m => [
+        csvSafe(m.rule_name), csvSafe(m.severity), csvSafe(m.match_source),
+        csvSafe(m.target_name), csvSafe(m.asset.host), m.asset.status_code || 0,
+        csvSafe(cleanTitle(m.asset.title)), csvSafe(m.asset.tech_stack || ''),
+        csvSafe(m.asset.favicon_hash || ''), csvSafe(m.evidence || ''),
+        csvSafe(m.asset.test_status || ''), csvSafe(m.asset.notes || '')
+      ].join(','));
+      downloadFile(new Blob(['\ufeff' + [header.join(','), ...rows].join('\n')], { type: 'text/csv;charset=utf-8;' }), `zorvyn-watchlist-${new Date().toISOString().slice(0, 10)}.csv`);
+      showToast(`已导出 ${watchlistMatches.value.length} 条通杀命中记录`);
+    }
+
+    function wlSourceLabel(src) {
+      if (src === 'both') return '双重命中';
+      if (src === 'probe') return '路径核验';
+      return '存量特征';
+    }
+    function wlSourceBadge(src) {
+      if (src === 'both') return 'bg-fuchsia-500/20 text-fuchsia-200 border-fuchsia-500/35';
+      if (src === 'probe') return 'bg-sky-500/20 text-sky-200 border-sky-500/35';
+      return 'bg-emerald-500/15 text-emerald-200 border-emerald-500/30';
+    }
 
     const capturingShot = computed(() => capturingAssetIds.value.length > 0);
     const reclassifying = ref(false);
@@ -799,6 +1060,7 @@ createApp({
       { key: 'events', label: '变动时间线', badge: scopedEvents24h.value, svg: '<svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z"/></svg>' },
       { key: 'assets', label: '多维资产台账', badge: kpiTotalAssets.value, svg: '<svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/></svg>' },
       { key: 'edge', label: '边缘资产区分', badge: kpiEdgeAssets.value, svg: '<svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="3 11 22 2 13 21 11 13 3 11"/></svg>' },
+      { key: 'watchlist', label: '通杀检测', badge: watchlistTotalHits.value, svg: '<svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 3v3m0 12v3M3 12h3m12 0h3"/><circle cx="12" cy="12" r="3"/></svg>' },
       { key: 'plugins', label: '插件与设置', svg: '<svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>' },
     ]);
 
@@ -812,6 +1074,7 @@ createApp({
       activeTab.value = key;
       mobileNavOpen.value = false;
       if (key === 'edu' && eduSubView.value === 'directory') loadEduDirectory();
+      if (key === 'watchlist') loadWatchlistAll();
       if (key === 'plugins') { refreshTargetsAndScans(); loadPluginsCatalog(); }
       if (key === 'events') loadEventsPage();
       else if (activeTab.value !== 'events' && (eventSearch.value || eventTypeFilter.value || eventSeverityFilter.value || eventPage.value !== 1)) {
@@ -1052,6 +1315,7 @@ createApp({
       { k: 'DANGLING_CNAME', l: '悬空 CNAME' },
       { k: 'CERT_EXPIRING', l: '证书到期' },
       { k: 'EXPOSURE_RISK', l: '高危暴露风险' },
+      { k: 'WATCHLIST_MATCH', l: '通杀组件命中' },
       { k: 'WILDCARD_ZONE', l: '泛解析区域（占位主机已剔除）' },
     ];
     const webhookTypeList = computed({
@@ -1902,6 +2166,8 @@ ${recentEvs.length ? recentEvs.map(ev => `<tr><td class="mono">${esc(formatShort
           markSettingsClean();
         }
         loadPluginsCatalog();
+        if (activeTab.value === 'watchlist') loadWatchlistAll();
+        else if (watchlistRules.value.length === 0) loadWatchlistRules();
         if (meta && Array.isArray(meta.edge_categories)) edgeMeta.value = meta;
         lastRefreshed.value = new Date().toLocaleTimeString('zh-CN', { hour12: false });
         ensurePolling();
@@ -2308,7 +2574,7 @@ ${recentEvs.length ? recentEvs.map(ev => `<tr><td class="mono">${esc(formatShort
       if (!autoTimer) {
         autoTimer = setInterval(() => {
           if (!autoRefreshOn.value || document.hidden || isAnyScanning.value || loading.value) return;
-          if (selectedAsset.value || showModal.value || globalSearchOpen.value || briefingModalOpen.value || batchNotesModalOpen.value) return;
+          if (selectedAsset.value || showModal.value || globalSearchOpen.value || briefingModalOpen.value || batchNotesModalOpen.value || watchlistRuleModalOpen.value) return;
           refreshAll({ silent: true });
         }, 15000);
       }
@@ -2426,6 +2692,7 @@ ${recentEvs.length ? recentEvs.map(ev => `<tr><td class="mono">${esc(formatShort
         if (lightboxShot.value) { lightboxShot.value = ''; return; }
         if (briefingModalOpen.value) { briefingModalOpen.value = false; return; }
         if (batchNotesModalOpen.value) { batchNotesModalOpen.value = false; return; }
+        if (watchlistRuleModalOpen.value) { watchlistRuleModalOpen.value = false; return; }
         if (selectedAsset.value) { selectedAsset.value = null; return; }
         if (showModal.value) { showModal.value = false; return; }
         if (showEduImportModal.value) { showEduImportModal.value = false; return; }
@@ -2437,9 +2704,9 @@ ${recentEvs.length ? recentEvs.map(ev => `<tr><td class="mono">${esc(formatShort
         if (e.key === 'ArrowLeft') { e.preventDefault(); stepAsset(-1); }
         return;
       }
-      // Number keys 1-6 switch tabs quickly when not typing
+      // Number keys 1-7 switch tabs quickly when not typing
       const num = Number(e.key);
-      if (num >= 1 && num <= 6 && !e.shiftKey) {
+      if (num >= 1 && num <= 7 && !e.shiftKey) {
         switchTab(validTabs[num - 1]);
       }
     }
@@ -2472,6 +2739,7 @@ ${recentEvs.length ? recentEvs.map(ev => `<tr><td class="mono">${esc(formatShort
       window.removeEventListener('popstate', onPopState);
       if (pollTimer) clearInterval(pollTimer);
       if (autoTimer) clearInterval(autoTimer);
+      if (wlPollTimer) clearInterval(wlPollTimer);
     });
 
     return {
@@ -2504,6 +2772,13 @@ ${recentEvs.length ? recentEvs.map(ev => `<tr><td class="mono">${esc(formatShort
       isPageAllSelected, isEdgePageAllSelected, selectPageAssets, selectEdgePage, selectAllFiltered,
       applyBatchTestStatus, batchSetTestStatus, batchAddNotes, submitBatchNotes, batchSetStar, batchSetIgnore, exportSelectedCSV,
       batchNotesModalOpen, batchNotesDraft, batchNotesMode,
+      watchlistRules, watchlistMatches, watchlistCounts, watchlistLoading, watchlistSelectedRuleId, watchlistCategoryFilter,
+      watchlistOnlineOnly, watchlistHideIgnored, watchlistTestFilter, watchlistQuery, watchlistProbeStatus,
+      watchlistRuleModalOpen, watchlistEditingId, watchlistForm, watchlistCategories, filteredWatchlistRules,
+      selectedWatchlistRule, watchlistTotalHits, watchlistMatchAssetIds, isWatchlistAllSelected,
+      toggleWatchlistSelectAll, loadWatchlistRules, loadWatchlistScan, loadWatchlistAll, selectWatchlistRule,
+      openCreateWatchlistRule, openEditWatchlistRule, saveWatchlistRule, toggleWatchlistRuleFlag, deleteWatchlistRule,
+      startWatchlistProbe, cancelWatchlistProbe, exportWatchlistCSV, wlSourceLabel, wlSourceBadge,
       briefingModalOpen, briefingLoading, briefingData, briefingError, openTargetBriefing, copyBriefing,
       ipGroups, techGroups, groupSearch, groupPage, groupTotalPages, activeGroups, pagedGroups, groupExpandLimit,
       toggleGroupExpand, filterByGroup, openAssetByHost,
