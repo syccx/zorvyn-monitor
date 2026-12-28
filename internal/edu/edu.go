@@ -3,8 +3,10 @@ package edu
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	_ "embed"
 	"encoding/csv"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -39,6 +41,7 @@ type ResolveResult struct {
 	EduVulns   int               `json:"edu_vulns"`
 	Candidates []string          `json:"candidates"`
 	Titles     map[string]string `json:"titles,omitempty"`
+	Verified   bool              `json:"verified,omitempty"`
 	Warning    string            `json:"warning,omitempty"`
 }
 
@@ -269,56 +272,100 @@ func ResolveDomain(ctx context.Context, schoolName string, proxyURL string) Reso
 		EduVulns: entry.Vulns,
 	}
 
-	if entry.Domain != "" {
-		res.Candidates = []string{entry.Domain}
-		return res
-	}
-
 	dialer := &net.Dialer{Timeout: 4 * time.Second}
 	isBlockedEduIP := func(ip net.IP) bool {
 		return ip == nil || ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast()
 	}
-	tr := &http.Transport{
-		IdleConnTimeout:       30 * time.Second,
-		TLSHandshakeTimeout:   5 * time.Second,
-		ResponseHeaderTimeout: 6 * time.Second,
-		DisableKeepAlives:     true,
-		DialContext: func(dctx context.Context, network, addr string) (net.Conn, error) {
-			host, port, err := net.SplitHostPort(addr)
-			if err != nil {
-				return nil, err
-			}
-			ips, err := net.DefaultResolver.LookupIPAddr(dctx, host)
-			if err != nil || len(ips) == 0 {
-				return nil, fmt.Errorf("DNS lookup failed for %s", host)
-			}
-			for _, ip := range ips {
+	dialCtx := func(dctx context.Context, network, addr string) (net.Conn, error) {
+		host, port, err := net.SplitHostPort(addr)
+		if err != nil {
+			return nil, err
+		}
+		ips, err := net.DefaultResolver.LookupIPAddr(dctx, host)
+		if err != nil || len(ips) == 0 {
+			return nil, fmt.Errorf("DNS lookup failed for %s", host)
+		}
+		sawFake := false
+		sawReal := false
+		for _, ip := range ips {
+			if isFakeIPForEdu(ip.IP) {
+				sawFake = true
+			} else {
+				sawReal = true
 				if isBlockedEduIP(ip.IP) {
 					return nil, fmt.Errorf("blocked non-public address: %s", ip.IP.String())
 				}
 			}
-			return dialer.DialContext(dctx, network, net.JoinHostPort(ips[0].IP.String(), port))
-		},
-	}
-	if strings.TrimSpace(proxyURL) != "" {
-		rawProxy := strings.TrimSpace(proxyURL)
-		if pu, err := url.Parse(rawProxy); err == nil && (pu.Scheme == "http" || pu.Scheme == "https" || pu.Scheme == "socks5") && pu.Host != "" {
-			tr.Proxy = http.ProxyURL(pu)
 		}
-	}
-	defer tr.CloseIdleConnections()
-	client := &http.Client{
-		Transport: tr,
-		Timeout:   10 * time.Second,
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) >= 3 || (req.URL.Scheme != "http" && req.URL.Scheme != "https") {
-				return http.ErrUseLastResponse
+		if sawFake && !sawReal {
+			realIPs := resolveEduRealIPsDoH(dctx, host)
+			if len(realIPs) == 0 {
+				return nil, fmt.Errorf("DoH lookup failed for Fake-IP host %s", host)
 			}
-			return nil
-		},
+			for _, rip := range realIPs {
+				if isBlockedEduIP(rip) {
+					return nil, fmt.Errorf("blocked non-public address: %s", rip.String())
+				}
+			}
+			// Let the local TUN proxy route the verified public hostname.
+			return dialer.DialContext(dctx, network, addr)
+		}
+		for _, ip := range ips {
+			if !isFakeIPForEdu(ip.IP) {
+				return dialer.DialContext(dctx, network, net.JoinHostPort(ip.IP.String(), port))
+			}
+		}
+		return nil, fmt.Errorf("no routable address for %s", host)
 	}
+	makeTransport := func(insecureTLS bool) *http.Transport {
+		t := &http.Transport{
+			IdleConnTimeout:       30 * time.Second,
+			TLSHandshakeTimeout:   5 * time.Second,
+			ResponseHeaderTimeout: 6 * time.Second,
+			DisableKeepAlives:     true,
+			DialContext:           dialCtx,
+		}
+		if insecureTLS {
+			t.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
+		}
+		if strings.TrimSpace(proxyURL) != "" {
+			rawProxy := strings.TrimSpace(proxyURL)
+			if pu, err := url.Parse(rawProxy); err == nil && (pu.Scheme == "http" || pu.Scheme == "https" || pu.Scheme == "socks5") && pu.Host != "" {
+				t.Proxy = http.ProxyURL(pu)
+			}
+		}
+		return t
+	}
+	tr := makeTransport(false)
+	defer tr.CloseIdleConnections()
+	titleTr := makeTransport(true)
+	defer titleTr.CloseIdleConnections()
+	checkRedir := func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 3 || (req.URL.Scheme != "http" && req.URL.Scheme != "https") {
+			return http.ErrUseLastResponse
+		}
+		return nil
+	}
+	client := &http.Client{Transport: tr, Timeout: 10 * time.Second, CheckRedirect: checkRedir}
+	titleClient := &http.Client{Transport: titleTr, Timeout: 8 * time.Second, CheckRedirect: checkRedir}
 
+	res.Titles = make(map[string]string)
 	counts := make(map[string]int)
+	if entry.Domain != "" {
+		builtInTitle := fetchHomepageTitle(ctx, titleClient, entry.Domain)
+		if builtInTitle != "" {
+			res.Titles[entry.Domain] = builtInTitle
+			if titleMatchesSchool(builtInTitle, entry.Name) {
+				res.Candidates = []string{entry.Domain}
+				res.Verified = true
+				return res
+			}
+			res.Warning = "内置域名 " + entry.Domain + " 首页标题为「" + builtInTitle + "」，与「" + entry.Name + "」不完全一致，请点开核验"
+		} else {
+			res.Warning = "内置域名 " + entry.Domain + " 当前首页不可达，已补充搜索候选域名"
+		}
+		counts[entry.Domain] = 20
+	}
 	queries := []string{
 		"https://cn.bing.com/search?q=" + url.QueryEscape(entry.Name+" 官网 edu.cn"),
 		"https://cn.bing.com/search?q=" + url.QueryEscape(entry.Name+" 官方网站"),
@@ -369,7 +416,10 @@ func ResolveDomain(ctx context.Context, schoolName string, proxyURL string) Reso
 
 	// Verify top candidates concurrently by fetching their homepage <title> (with GBK->UTF8 decoding)
 	limit := min(8, len(ranked))
-	titles := make(map[string]string)
+	titles := make(map[string]string, len(res.Titles))
+	for k, v := range res.Titles {
+		titles[k] = v
+	}
 	var (
 		wg         sync.WaitGroup
 		mu         sync.Mutex
@@ -379,7 +429,10 @@ func ResolveDomain(ctx context.Context, schoolName string, proxyURL string) Reso
 		wg.Add(1)
 		go func(idx int, domain string) {
 			defer wg.Done()
-			title := fetchHomepageTitle(ctx, client, domain)
+			if domain == entry.Domain {
+				return // already probed above
+			}
+			title := fetchHomepageTitle(ctx, titleClient, domain)
 			if title == "" {
 				return
 			}
@@ -397,7 +450,6 @@ func ResolveDomain(ctx context.Context, schoolName string, proxyURL string) Reso
 	wg.Wait()
 	sort.Slice(ranked, func(i, j int) bool { return ranked[i].c > ranked[j].c })
 
-	res.Titles = make(map[string]string)
 	for i, item := range ranked {
 		if i >= 5 || item.c < 0 {
 			break
@@ -407,10 +459,66 @@ func ResolveDomain(ctx context.Context, schoolName string, proxyURL string) Reso
 			res.Titles[item.d] = t
 		}
 	}
-	if !matchedAny && len(res.Candidates) > 0 {
-		res.Warning = "未在候选官网首页标题中匹配到「" + entry.Name + "」，请核对括号内网站标题后再建档"
+	if matchedAny {
+		res.Verified = true
+		res.Warning = ""
+	} else if res.Warning == "" && len(res.Candidates) > 0 {
+		res.Warning = "未在候选官网首页标题中匹配到「" + entry.Name + "」，请点开核对网站标题后再建档"
 	}
 	return res
+}
+
+// isFakeIPForEdu detects Clash/Mihomo/sing-box TUN Fake-IP ranges (127.255.0.0/16 and 198.18.0.0/15)
+// without matching real loopback addresses like 127.0.0.1.
+func isFakeIPForEdu(ip net.IP) bool {
+	if ip == nil {
+		return false
+	}
+	v4 := ip.To4()
+	if v4 == nil {
+		return false
+	}
+	if v4[0] == 127 && v4[1] == 255 {
+		return true
+	}
+	return v4[0] == 198 && (v4[1] == 18 || v4[1] == 19)
+}
+
+func resolveEduRealIPsDoH(ctx context.Context, host string) []net.IP {
+	dctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(dctx, http.MethodGet, "https://dns.alidns.com/resolve?name="+url.QueryEscape(host)+"&type=1", nil)
+	if err != nil {
+		return nil
+	}
+	req.Header.Set("Accept", "application/dns-json")
+	tr := &http.Transport{DisableKeepAlives: true}
+	defer tr.CloseIdleConnections()
+	cl := &http.Client{Transport: tr, Timeout: 3 * time.Second}
+	resp, err := cl.Do(req)
+	if err != nil {
+		return nil
+	}
+	defer resp.Body.Close()
+	var dr struct {
+		Status int `json:"Status"`
+		Answer []struct {
+			Type int    `json:"type"`
+			Data string `json:"data"`
+		} `json:"Answer"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 64*1024)).Decode(&dr); err != nil || dr.Status != 0 {
+		return nil
+	}
+	var out []net.IP
+	for _, ans := range dr.Answer {
+		if ans.Type == 1 {
+			if parsed := net.ParseIP(ans.Data); parsed != nil {
+				out = append(out, parsed)
+			}
+		}
+	}
+	return out
 }
 
 var htmlTitleRe = regexp.MustCompile(`(?is)<title[^>]*>(.*?)</title>`)

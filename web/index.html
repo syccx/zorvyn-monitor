@@ -1125,7 +1125,10 @@
             <div v-if="eduResolved" class="bg-emerald-500/10 border border-emerald-500/30 rounded-xl p-4 space-y-3">
               <div class="flex flex-wrap items-center justify-between gap-2">
                 <div class="flex items-center gap-2.5 text-sm">
-                  <span class="font-semibold text-white">{{ eduResolved.name }}</span>
+                  <a :href="'https://www.bing.com/search?q=' + encodeURIComponent(eduResolved.name + ' 官网')" target="_blank" rel="noopener"
+                    class="font-semibold text-white hover:text-emerald-300 hover:underline inline-flex items-center gap-1 transition" title="新标签搜索该学校官网">
+                    <span>{{ eduResolved.name }}</span><span class="text-xs font-normal text-zinc-400">搜官网 ↗</span>
+                  </a>
                   <select v-model="eduResolved.edu_type" class="px-2.5 py-1 text-xs rounded-lg bg-black/50 border border-white/15 text-emerald-300 cursor-pointer">
                     <option value="大学/高校">大学/高校</option>
                     <option value="中学">中学</option>
@@ -1139,18 +1142,28 @@
               </div>
               <div class="flex flex-wrap items-center gap-2 text-xs">
                 <span class="text-zinc-300">识别到的候选根域名：</span>
-                <button v-for="cand in eduResolved.candidates" :key="cand" @click="eduSelectedDomain = cand"
-                  :class="eduSelectedDomain === cand ? 'bg-emerald-500 text-slate-950 font-semibold' : 'bg-black/40 text-emerald-300 border border-emerald-500/30'"
-                  class="px-2.5 py-1 rounded-md font-mono cursor-pointer transition">
-                  {{ cand }}<span v-if="eduResolved.titles && eduResolved.titles[cand]" class="font-sans opacity-80 ml-1">({{ eduResolved.titles[cand] }})</span>
-                </button>
+                <div v-for="cand in eduResolved.candidates" :key="cand" class="inline-flex items-center rounded-md overflow-hidden border border-emerald-500/30">
+                  <button @click="eduSelectedDomain = cand"
+                    :class="eduSelectedDomain === cand ? 'bg-emerald-500 text-slate-950 font-semibold' : 'bg-black/40 text-emerald-300 hover:bg-emerald-500/15'"
+                    class="px-2.5 py-1 font-mono cursor-pointer transition">
+                    {{ cand }}<span v-if="eduResolved.titles && eduResolved.titles[cand]" class="font-sans opacity-85 ml-1">({{ eduResolved.titles[cand] }})</span>
+                  </button>
+                  <a :href="'https://' + cand" target="_blank" rel="noopener" @click.stop title="新标签打开该域名核验"
+                    :class="eduSelectedDomain === cand ? 'bg-emerald-600 text-slate-950 hover:bg-emerald-400' : 'bg-black/60 text-emerald-300 hover:bg-emerald-500/20'"
+                    class="px-2 py-1 border-l border-emerald-500/30 transition">访问 ↗</a>
+                </div>
                 <span v-if="!eduResolved.candidates || eduResolved.candidates.length === 0" class="text-amber-300">未自动搜到官网域名，请手动填写：</span>
               </div>
-              <div v-if="eduResolved.warning" class="text-xs text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded-lg px-3 py-2">
+              <div v-if="eduResolved.verified" class="text-xs text-emerald-300 bg-emerald-500/10 border border-emerald-500/30 rounded-lg px-3 py-2">
+                ✓ 官网首页标题实测匹配：{{ (eduResolved.titles && eduResolved.titles[eduSelectedDomain]) || eduResolved.name }}
+              </div>
+              <div v-else-if="eduResolved.warning" class="text-xs text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded-lg px-3 py-2">
                 ⚠️ {{ eduResolved.warning }}
               </div>
               <div class="flex flex-wrap items-center gap-3">
                 <input v-model="eduSelectedDomain" placeholder="确认或手动输入根域名，如 target-c.edu.cn" class="flex-1 min-w-[220px] px-3.5 py-2 text-sm font-mono rounded-lg bg-black/50 border border-white/15 text-white focus:outline-none focus:border-emerald-400" />
+                <a v-if="eduSelectedDomain.trim()" :href="'https://' + eduSelectedDomain.trim().replace(/^https?:\/\//i, '')" target="_blank" rel="noopener"
+                  class="px-3.5 py-2 text-sm rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-emerald-300 border border-emerald-500/30 transition shrink-0">↗ 打开官网核验</a>
                 <button @click="createEduTarget" class="px-4 py-2 text-sm font-semibold rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 cursor-pointer">确认建档并立即巡检</button>
               </div>
             </div>
@@ -1181,7 +1194,8 @@
                     </div>
                     <div class="flex items-center gap-2 mt-1">
                       <span class="px-2 py-0.5 text-xs rounded bg-indigo-500/15 text-indigo-300 border border-indigo-500/25 whitespace-nowrap shrink-0">{{ t.edu_type || '大学/高校' }}</span>
-                      <span class="font-mono text-xs text-zinc-300 truncate" :title="t.root_domain">{{ t.root_domain }}</span>
+                      <a :href="'https://' + t.root_domain" target="_blank" rel="noopener" @click.stop title="新标签访问学校官网"
+                        class="font-mono text-xs text-zinc-300 hover:text-emerald-300 hover:underline truncate inline-flex items-center gap-1">{{ t.root_domain }}<span class="opacity-60">↗</span></a>
                     </div>
                   </div>
                   <span v-if="t.scanning" class="px-2.5 py-0.5 text-xs rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 shrink-0">巡检中</span>
@@ -1257,11 +1271,13 @@
             <div class="grid md:grid-cols-2 xl:grid-cols-3 gap-3">
               <div v-for="s in eduDirItems" :key="s.name" class="panel panel-interactive rounded-xl p-3.5 flex items-center justify-between gap-3">
                 <div class="min-w-0">
-                  <div class="font-medium text-zinc-100 text-sm truncate" :title="s.name">{{ s.name }}</div>
+                  <a :href="'https://www.bing.com/search?q=' + encodeURIComponent(s.name + ' 官网')" target="_blank" rel="noopener" @click.stop
+                    class="font-medium text-zinc-100 hover:text-emerald-300 hover:underline text-sm truncate block" :title="s.name + '（点击新标签搜索官网核验）'">{{ s.name }} <span class="text-xs font-normal text-zinc-500">↗</span></a>
                   <div class="flex flex-wrap items-center gap-1.5 mt-1.5 text-xs">
                     <span class="px-1.5 py-0 leading-[20px] rounded bg-indigo-500/10 text-indigo-300 border border-indigo-500/15">{{ s.edu_type }}</span>
                     <span v-if="s.province" class="px-1.5 py-0 leading-[20px] rounded bg-white/[0.05] text-zinc-400">{{ s.province }}</span>
-                    <span v-if="s.domain" class="px-1.5 py-0 leading-[20px] rounded bg-emerald-500/10 text-emerald-300 font-mono">{{ s.domain }}</span>
+                    <a v-if="s.domain" :href="'https://' + s.domain" target="_blank" rel="noopener" @click.stop title="新标签打开该官网核验"
+                      class="px-1.5 py-0 leading-[20px] rounded bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-300 font-mono transition">{{ s.domain }} ↗</a>
                     <span v-if="s.vulns > 0" class="font-mono text-zinc-500">EDUSRC {{ s.vulns }}</span>
                     <span v-if="s.custom" class="px-1.5 py-0 leading-[20px] rounded bg-amber-500/10 text-amber-300">自定义</span>
                   </div>

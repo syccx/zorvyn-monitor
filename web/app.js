@@ -731,13 +731,12 @@ createApp({
           edu_vulns: s.vulns || 0,
           candidates: [s.domain],
           titles: {},
-          warning: '该域名来自学校库自带官网，已预填，请核对后建档',
+          verified: false,
+          warning: '正在实时抓取官网标题核验…',
         };
         eduSelectedDomain.value = s.domain;
-        showToast('已填入学校库官网域名，核对无误后点击「确认建档并立即巡检」');
-      } else {
-        resolveEduSchool();
       }
+      resolveEduSchool();
     }
 
     async function resolveEduSchool() {
