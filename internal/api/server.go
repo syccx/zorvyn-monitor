@@ -1,7 +1,9 @@
 package api
 
 import (
+	"compress/gzip"
 	"encoding/json"
+	"io"
 	"io/fs"
 	"net/http"
 	"net/url"
@@ -35,6 +37,9 @@ func NewServer(st *store.Store, sched *scheduler.Scheduler, webFS fs.FS) *Server
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 
+	mux.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, 200, map[string]string{"status": "ok"})
+	})
 	mux.HandleFunc("GET /api/stats", s.handleStats)
 	mux.HandleFunc("GET /api/targets", s.handleListTargets)
 	mux.HandleFunc("POST /api/targets", s.handleCreateTarget)
@@ -42,6 +47,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/targets/{id}", s.handleDeleteTarget)
 	mux.HandleFunc("POST /api/targets/{id}/reset-baseline", s.handleResetBaseline)
 	mux.HandleFunc("POST /api/targets/{id}/scan", s.handleTriggerScan)
+	mux.HandleFunc("POST /api/targets/{id}/cancel", s.handleCancelScan)
 	mux.HandleFunc("POST /api/targets/{id}/briefing", s.handleTargetBriefing)
 	mux.HandleFunc("POST /api/webhook/test", s.handleTestWebhook)
 	mux.HandleFunc("POST /api/ai/test", s.handleTestAI)
@@ -49,6 +55,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/assets", s.handleListAssets)
 	mux.HandleFunc("GET /api/assets/intranet-exposed", s.handleIntranetExposed)
 	mux.HandleFunc("POST /api/assets/batch-ignore", s.handleBatchIgnore)
+	mux.HandleFunc("POST /api/assets/batch-update", s.handleBatchUpdateAssets)
 	mux.HandleFunc("PUT /api/assets/{id}/classification", s.handleUpdateClassification)
 	mux.HandleFunc("GET /api/edge/meta", s.handleEdgeMeta)
 	mux.HandleFunc("POST /api/maintenance/reclassify", s.handleReclassify)
@@ -69,6 +76,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/digest/send", s.handleSendDigest)
 	mux.HandleFunc("POST /api/maintenance/cleanup", s.handleCleanup)
 	mux.HandleFunc("POST /api/maintenance/cleanup-offline", s.handleCleanupOffline)
+	mux.HandleFunc("GET /api/maintenance/backup", s.handleBackupDB)
 	mux.HandleFunc("GET /api/edu/search", s.handleEduSearch)
 	mux.HandleFunc("GET /api/edu/directory", s.handleEduDirectory)
 	mux.HandleFunc("POST /api/edu/resolve", s.handleEduResolve)
@@ -80,7 +88,55 @@ func (s *Server) Handler() http.Handler {
 	})
 	mux.Handle("/", webStaticHandler(s.webFS))
 
-	return securityHeadersMiddleware(csrfGuardMiddleware(maxBodyMiddleware(mux)))
+	return securityHeadersMiddleware(gzipMiddleware(csrfGuardMiddleware(maxBodyMiddleware(mux))))
+}
+
+var gzipWriterPool = sync.Pool{
+	New: func() any {
+		return gzip.NewWriter(io.Discard)
+	},
+}
+
+type gzipResponseWriter struct {
+	http.ResponseWriter
+	gw          *gzip.Writer
+	wroteHeader bool
+}
+
+func (g *gzipResponseWriter) WriteHeader(code int) {
+	if !g.wroteHeader {
+		g.wroteHeader = true
+		g.Header().Del("Content-Length")
+		g.Header().Set("Content-Encoding", "gzip")
+		g.Header().Add("Vary", "Accept-Encoding")
+	}
+	g.ResponseWriter.WriteHeader(code)
+}
+
+func (g *gzipResponseWriter) Write(p []byte) (int, error) {
+	if !g.wroteHeader {
+		g.WriteHeader(http.StatusOK)
+	}
+	return g.gw.Write(p)
+}
+
+func gzipMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") ||
+			strings.HasPrefix(r.URL.Path, "/screenshots/") ||
+			r.URL.Path == "/api/maintenance/backup" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		gw := gzipWriterPool.Get().(*gzip.Writer)
+		gw.Reset(w)
+		defer func() {
+			_ = gw.Close()
+			gw.Reset(io.Discard)
+			gzipWriterPool.Put(gw)
+		}()
+		next.ServeHTTP(&gzipResponseWriter{ResponseWriter: w, gw: gw}, r)
+	})
 }
 
 func maxBodyMiddleware(next http.Handler) http.Handler {
@@ -98,7 +154,10 @@ func maxBodyMiddleware(next http.Handler) http.Handler {
 
 func (s *Server) handleServeScreenshot(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
-	if name == "" || strings.Contains(name, "/") || strings.Contains(name, `\`) || strings.Contains(name, "..") || !strings.HasSuffix(strings.ToLower(name), ".png") {
+	low := strings.ToLower(name)
+	isPNG := strings.HasSuffix(low, ".png")
+	isJPG := strings.HasSuffix(low, ".jpg")
+	if name == "" || strings.Contains(name, "/") || strings.Contains(name, `\`) || strings.Contains(name, "..") || (!isPNG && !isJPG) {
 		writeErr(w, 404, "not found")
 		return
 	}
@@ -108,7 +167,12 @@ func (s *Server) handleServeScreenshot(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "not found")
 		return
 	}
-	w.Header().Set("Content-Type", "image/png")
+	if isJPG {
+		w.Header().Set("Content-Type", "image/jpeg")
+	} else {
+		w.Header().Set("Content-Type", "image/png")
+	}
+	w.Header().Set("Cache-Control", "private, max-age=3600")
 	http.ServeFile(w, r, path)
 }
 

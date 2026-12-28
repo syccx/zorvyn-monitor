@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"image/jpeg"
 	"image/png"
 	"net"
 	"net/url"
@@ -54,13 +55,18 @@ func ValidateScreenshotTarget(ctx context.Context, rawURL string) error {
 	return nil
 }
 
-func screenshotFileName(host string) string {
+func screenshotBaseName(host string) string {
 	safe := strings.NewReplacer(":", "_", "/", "_", "\\", "_", "*", "_", "?", "_", "\"", "_", "<", "_", ">", "_", "|", "_").Replace(host)
 	sum := sha256.Sum256([]byte(strings.ToLower(strings.TrimSpace(host))))
-	return safe + "_" + hex.EncodeToString(sum[:4]) + ".png"
+	return safe + "_" + hex.EncodeToString(sum[:4])
 }
 
-// CaptureScreenshot uses locally installed Edge or Chrome in an isolated headless profile to capture a PNG snapshot.
+func screenshotFileName(host string) string {
+	return screenshotBaseName(host) + ".png"
+}
+
+// CaptureScreenshot uses locally installed Edge or Chrome in an isolated headless profile to capture
+// a PNG snapshot, checks for blank renders, and transcodes it to JPEG (quality 80) to save disk space.
 func CaptureScreenshot(ctx context.Context, targetURL string, outDir string, host string) (string, error) {
 	if err := ValidateScreenshotTarget(ctx, targetURL); err != nil {
 		return "", err
@@ -78,12 +84,20 @@ func CaptureScreenshot(ctx context.Context, targetURL string, outDir string, hos
 	if err := os.MkdirAll(outDir, 0o755); err != nil {
 		return "", err
 	}
-	safeName := screenshotFileName(host)
-	absOut, err := filepath.Abs(filepath.Join(outDir, safeName))
+	baseName := screenshotBaseName(host)
+	tmpPNGName := baseName + ".tmp.png"
+	jpgName := baseName + ".jpg"
+	legacyPNGPath, _ := filepath.Abs(filepath.Join(outDir, baseName+".png"))
+	absTmpPNG, err := filepath.Abs(filepath.Join(outDir, tmpPNGName))
 	if err != nil {
 		return "", err
 	}
-	_ = os.Remove(absOut)
+	absJPG, err := filepath.Abs(filepath.Join(outDir, jpgName))
+	if err != nil {
+		return "", err
+	}
+	_ = os.Remove(absTmpPNG)
+	defer os.Remove(absTmpPNG)
 
 	// Isolated temp profile prevents Windows Edge/Chrome from delegating to an already-open browser window
 	tmpProfile, err := os.MkdirTemp("", "zorvyn-shot-*")
@@ -114,7 +128,7 @@ func CaptureScreenshot(ctx context.Context, targetURL string, outDir string, hos
 		"--user-agent=Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
 		"--user-data-dir=" + tmpProfile,
 		"--window-size=1440,900",
-		"--screenshot=" + absOut,
+		"--screenshot=" + absTmpPNG,
 	}
 	if shouldDisableBrowserSandbox() || os.Getenv("ZORVYN_BROWSER_NO_SANDBOX") == "1" {
 		args = append(args, "--no-sandbox")
@@ -125,14 +139,39 @@ func CaptureScreenshot(ctx context.Context, targetURL string, outDir string, hos
 	if err := cmd.Run(); err != nil {
 		return "", fmt.Errorf("截图失败: %w", err)
 	}
-	if st, err := os.Stat(absOut); err != nil || st.Size() == 0 {
+	if st, err := os.Stat(absTmpPNG); err != nil || st.Size() == 0 {
 		return "", fmt.Errorf("未生成有效截图文件，目标可能拦截了无头访问")
 	}
-	if isBlankPNG(absOut) {
-		_ = os.Remove(absOut)
+	if isBlankPNG(absTmpPNG) {
 		return "", fmt.Errorf("目标页面渲染为空白（可能是前端异步鉴权重定向或无头拦截）")
 	}
-	return "/screenshots/" + safeName, nil
+	// Transcode PNG -> JPEG (quality 80) to shrink disk usage by ~85%.
+	inF, err := os.Open(absTmpPNG)
+	if err != nil {
+		return "", fmt.Errorf("读取临时截图失败: %w", err)
+	}
+	img, decErr := png.Decode(inF)
+	inF.Close()
+	if decErr != nil {
+		return "", fmt.Errorf("解码临时截图失败: %w", decErr)
+	}
+	outF, err := os.Create(absJPG)
+	if err != nil {
+		return "", fmt.Errorf("创建快照文件失败: %w", err)
+	}
+	encErr := jpeg.Encode(outF, img, &jpeg.Options{Quality: 80})
+	closeErr := outF.Close()
+	if encErr != nil || closeErr != nil {
+		_ = os.Remove(absJPG)
+		if encErr != nil {
+			return "", fmt.Errorf("编码 JPEG 快照失败: %w", encErr)
+		}
+		return "", fmt.Errorf("保存 JPEG 快照失败: %w", closeErr)
+	}
+	if legacyPNGPath != "" {
+		_ = os.Remove(legacyPNGPath)
+	}
+	return "/screenshots/" + jpgName, nil
 }
 
 // isBlankPNG builds a quantized color histogram across a fine pixel grid to detect solid-color

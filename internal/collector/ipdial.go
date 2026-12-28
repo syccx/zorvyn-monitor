@@ -54,6 +54,13 @@ func (l *ipLimiterKey) sem(ip string) chan struct{} {
 	defer l.mu.Unlock()
 	ch, ok := l.m[ip]
 	if !ok {
+		if len(l.m) > 8192 {
+			for k, existing := range l.m {
+				if len(existing) == 0 {
+					delete(l.m, k)
+				}
+			}
+		}
 		ch = make(chan struct{}, l.sz)
 		l.m[ip] = ch
 	}

@@ -99,6 +99,9 @@ createApp({
     const briefingLoading = ref(false);
     const briefingData = ref(null);
     const briefingError = ref('');
+    const batchNotesModalOpen = ref(false);
+    const batchNotesDraft = ref('');
+    const batchNotesMode = ref('replace');
 
     const capturingShot = computed(() => capturingAssetIds.value.length > 0);
     const reclassifying = ref(false);
@@ -1445,17 +1448,20 @@ createApp({
       batchWorking.value = true;
       try {
         const st = batchTestDraft.value;
-        const { ok, total } = await runBatch(list, async (a) => {
-          await apiJSON(`/api/assets/${a.id}/test-status`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ test_status: st }),
-          });
+        const ids = list.map(a => a.id);
+        const res = await apiJSON('/api/assets/batch-update', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ids, test_status: st }),
+        });
+        for (const a of list) {
           a.test_status = st;
           syncAssetInList({ ...a, test_status: st });
-        });
+        }
         selectedAssetIds.value = [];
-        showToast(`批量测试状态完成：${ok}/${total} 条已更新`, ok < total);
+        showToast(`批量测试状态完成：${res.updated ?? ids.length}/${ids.length} 条已更新`);
+      } catch (e) {
+        showToast('批量测试状态失败：' + e.message, true);
       } finally {
         batchWorking.value = false;
       }
@@ -1466,26 +1472,41 @@ createApp({
       await applyBatchTestStatus();
     }
 
-    async function batchAddNotes() {
+    function batchAddNotes() {
       const list = getSelectedAssets();
       if (!list.length || batchWorking.value) return;
-      const text = prompt(`为选中的 ${list.length} 条资产批量设置备注（将覆盖原有备注，留空取消）：`, '');
-      if (text === null) return;
-      const note = text.trim();
-      if (!note) return;
+      batchNotesDraft.value = '';
+      batchNotesMode.value = 'replace';
+      batchNotesModalOpen.value = true;
+    }
+
+    async function submitBatchNotes() {
+      const list = getSelectedAssets();
+      if (!list.length || batchWorking.value) return;
+      const mode = batchNotesMode.value || 'replace';
+      const note = batchNotesDraft.value.trim();
+      if (mode !== 'clear' && !note) {
+        return showToast('请输入备注内容，或切换为「清空备注」', true);
+      }
       batchWorking.value = true;
       try {
-        const { ok, total } = await runBatch(list, async (a) => {
-          await apiJSON(`/api/assets/${a.id}/notes`, {
-            method: 'PUT',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ notes: note }),
-          });
-          a.notes = note;
-          syncAssetInList({ ...a, notes: note });
+        const ids = list.map(a => a.id);
+        const res = await apiJSON('/api/assets/batch-update', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ids, notes: note, notes_mode: mode }),
         });
+        for (const a of list) {
+          const next = mode === 'clear' ? '' : (mode === 'append' ? (a.notes ? a.notes + '\n' + note : note) : note);
+          a.notes = next;
+          syncAssetInList({ ...a, notes: next });
+        }
+        batchNotesModalOpen.value = false;
         selectedAssetIds.value = [];
-        showToast(`批量备注完成：${ok}/${total} 条已保存`, ok < total);
+        const label = mode === 'clear' ? '清空' : (mode === 'append' ? '追加' : '覆盖');
+        showToast(`批量${label}备注完成：${res.updated ?? ids.length}/${ids.length} 条已保存`);
+      } catch (e) {
+        showToast('批量备注失败：' + e.message, true);
       } finally {
         batchWorking.value = false;
       }
@@ -1518,12 +1539,17 @@ createApp({
       if (batchWorking.value) return;
       batchWorking.value = true;
       try {
-        const { ok, total } = await runBatch(list, async (a) => {
-          await apiJSON(`/api/assets/${a.id}/star`, { method: 'POST' });
-          syncAssetInList({ id: a.id, starred });
+        const ids = list.map(a => a.id);
+        const res = await apiJSON('/api/assets/batch-update', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ids, starred }),
         });
-        showToast(`已${starred ? '加星' : '取消星标'} ${ok}/${total} 条`, ok < total);
-        if (ok > 0) await refreshTargetsOnly();
+        for (const a of list) syncAssetInList({ id: a.id, starred });
+        showToast(`已${starred ? '加星' : '取消星标'} ${res.updated ?? ids.length}/${ids.length} 条`);
+        await refreshTargetsOnly();
+      } catch (e) {
+        showToast('批量星标更新失败：' + e.message, true);
       } finally {
         batchWorking.value = false;
       }
@@ -1536,21 +1562,28 @@ createApp({
       if (batchWorking.value) return;
       batchWorking.value = true;
       try {
-        const { ok, total } = await runBatch(list, async (a) => {
-          await apiJSON(`/api/assets/${a.id}/ignore`, { method: 'POST' });
+        const ids = list.map(a => a.id);
+        const res = await apiJSON('/api/assets/batch-update', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ids, ignored: ignore }),
+        });
+        for (const a of list) {
           if (ignore) {
             syncAssetInList({ id: a.id, ignored: true, effective_online: false });
           } else {
             syncAssetInList({ id: a.id, ignored: false });
           }
-        });
-        showToast(`批量操作完成：${ok}/${total} 条已${ignore ? '忽略' : '恢复告警'}`, ok < total);
+        }
+        showToast(`批量操作完成：${res.updated ?? ids.length}/${ids.length} 条已${ignore ? '忽略' : '恢复告警'}`);
         selectedAssetIds.value = [];
         if (!ignore) {
           await refreshAll({ silent: true });
         } else {
           await refreshTargetsOnly();
         }
+      } catch (e) {
+        showToast('批量操作失败：' + e.message, true);
       } finally {
         batchWorking.value = false;
       }
@@ -1690,12 +1723,17 @@ createApp({
     }
 
     async function cleanupDB() {
-      if (!confirm('确认清理 30 天前的历史变动事件并压缩 SQLite 数据库？')) return;
+      if (!confirm('确认清理 30 天前的历史变动事件并执行 VACUUM 压缩 SQLite 数据库？')) return;
       try {
-        const data = await apiJSON('/api/maintenance/cleanup?days=30', { method: 'POST' });
-        showToast(`清理完成：已移除 ${data.deleted} 条旧事件并压缩数据库`);
+        const data = await apiJSON('/api/maintenance/cleanup?days=30&vacuum=1', { method: 'POST' });
+        showToast(`清理完成：已移除 ${data.deleted} 条旧事件${data.vacuumed ? '并完成 VACUUM 压缩' : ''}`);
         await refreshAll({ silent: true });
       } catch (e) { showToast(e.message, true); }
+    }
+
+    function downloadBackup() {
+      window.location.href = '/api/maintenance/backup';
+      showToast('正在导出 SQLite 一致性热备文件...');
     }
 
     async function cleanupOfflineAssets() {
@@ -1835,13 +1873,15 @@ ${recentEvs.length ? recentEvs.map(ev => `<tr><td class="mono">${esc(formatShort
         const eq = tid > 0 ? `?target_id=${tid}&limit=100` : `?limit=100`;
         const aq = tid > 0 ? `?target_id=${tid}` : '';
         const onEventsTab = activeTab.value === 'events';
+        const skipAssets = opts.silent && (activeTab.value === 'plugins' || activeTab.value === 'events');
+        const needMeta = !(edgeMeta.value && Array.isArray(edgeMeta.value.edge_categories) && edgeMeta.value.edge_categories.length > 0);
         const [t, e, a, sc, cfg, meta] = await Promise.all([
           apiJSON('/api/targets'),
           onEventsTab ? Promise.resolve(null) : apiJSON('/api/events' + eq),
-          apiJSON('/api/assets' + aq),
+          skipAssets ? Promise.resolve(null) : apiJSON('/api/assets' + aq),
           apiJSON('/api/scans').catch(() => scans.value),
-          apiJSON('/api/settings').catch(() => null),
-          apiJSON('/api/edge/meta').catch(() => null),
+          settingsDirty.value ? Promise.resolve(null) : apiJSON('/api/settings').catch(() => null),
+          needMeta ? apiJSON('/api/edge/meta').catch(() => null) : Promise.resolve(null),
         ]);
         targets.value = Array.isArray(t) ? t : [];
         if (onEventsTab) {
@@ -1849,9 +1889,11 @@ ${recentEvs.length ? recentEvs.map(ev => `<tr><td class="mono">${esc(formatShort
         } else {
           events.value = Array.isArray(e) ? e : [];
         }
-        assets.value = Array.isArray(a) ? a : [];
+        if (a !== null) {
+          assets.value = Array.isArray(a) ? a : [];
+        }
         scans.value = Array.isArray(sc) ? sc : [];
-        if (cfg) {
+        if (cfg && !settingsDirty.value) {
           pluginCfg.value = { fofa_max_pages: 6, passive_timeout_sec: 30, subfinder_timeout_sec: 90, port_vhost_limit: 24, port_scan_level: 'standard', port_scan_host_limit: 120, enable_ua_recheck: true, ai_enabled: false, ai_base_url: '', ai_api_key: '', ai_model: '', ai_extra_prompt: '', ai_scan_summary: true, ...cfg };
           if (!Array.isArray(pluginCfg.value.webhook_event_types)) pluginCfg.value.webhook_event_types = [];
           if (!pluginCfg.value.plugin_overrides || typeof pluginCfg.value.plugin_overrides !== 'object') pluginCfg.value.plugin_overrides = {};
@@ -2266,7 +2308,7 @@ ${recentEvs.length ? recentEvs.map(ev => `<tr><td class="mono">${esc(formatShort
       if (!autoTimer) {
         autoTimer = setInterval(() => {
           if (!autoRefreshOn.value || document.hidden || isAnyScanning.value || loading.value) return;
-          if (selectedAsset.value || showModal.value || globalSearchOpen.value) return;
+          if (selectedAsset.value || showModal.value || globalSearchOpen.value || briefingModalOpen.value || batchNotesModalOpen.value) return;
           refreshAll({ silent: true });
         }, 15000);
       }
@@ -2278,6 +2320,14 @@ ${recentEvs.length ? recentEvs.map(ev => `<tr><td class="mono">${esc(formatShort
         await refreshAll({ silent: true });
         showToast('已启动后台巡检');
       } catch (e) { showToast(e.message || '启动巡检失败', true); }
+    }
+
+    async function cancelScan(id) {
+      try {
+        const res = await apiJSON(`/api/targets/${id}/cancel`, { method: 'POST' });
+        await refreshTargetsOnly();
+        showToast(res.status === 'cancelled' ? '已发送停止信号，巡检将在当前阶段中止' : '该目标当前未在巡检中');
+      } catch (e) { showToast(e.message || '停止巡检失败', true); }
     }
 
     async function scanAllTargets() {
@@ -2374,6 +2424,8 @@ ${recentEvs.length ? recentEvs.map(ev => `<tr><td class="mono">${esc(formatShort
         if (globalSearchOpen.value) { globalSearchOpen.value = false; return; }
         if (eduSuggestions.value.length) { eduSuggestions.value = []; return; }
         if (lightboxShot.value) { lightboxShot.value = ''; return; }
+        if (briefingModalOpen.value) { briefingModalOpen.value = false; return; }
+        if (batchNotesModalOpen.value) { batchNotesModalOpen.value = false; return; }
         if (selectedAsset.value) { selectedAsset.value = null; return; }
         if (showModal.value) { showModal.value = false; return; }
         if (showEduImportModal.value) { showEduImportModal.value = false; return; }
@@ -2450,7 +2502,8 @@ ${recentEvs.length ? recentEvs.map(ev => `<tr><td class="mono">${esc(formatShort
       selectedAssetPreset, applyAssetPreset, assetSortBy, assetSortDesc, toggleSort, sortIndicator, isCertUrgent, isSelected,
       selectedAssetIds, batchTestDraft, batchWorking, lastFocusedAssetId, toggleRowSelect, onAssetRowClick, onEdgeRowClick,
       isPageAllSelected, isEdgePageAllSelected, selectPageAssets, selectEdgePage, selectAllFiltered,
-      applyBatchTestStatus, batchSetTestStatus, batchAddNotes, batchSetStar, batchSetIgnore, exportSelectedCSV,
+      applyBatchTestStatus, batchSetTestStatus, batchAddNotes, submitBatchNotes, batchSetStar, batchSetIgnore, exportSelectedCSV,
+      batchNotesModalOpen, batchNotesDraft, batchNotesMode,
       briefingModalOpen, briefingLoading, briefingData, briefingError, openTargetBriefing, copyBriefing,
       ipGroups, techGroups, groupSearch, groupPage, groupTotalPages, activeGroups, pagedGroups, groupExpandLimit,
       toggleGroupExpand, filterByGroup, openAssetByHost,
@@ -2464,8 +2517,8 @@ ${recentEvs.length ? recentEvs.map(ev => `<tr><td class="mono">${esc(formatShort
       eduTargets, eduQuery, eduSuggestions, eduResolving, eduResolved, eduSelectedDomain, eduTypeFilter, eduTypeCards, filteredEduTargets, searchEduSchools, pickEduSuggestion, resolveEduSchool, createEduTarget,
       eduSubView, eduDirType, eduDirProvince, eduDirQuery, eduDirHasDomainOnly, eduDirPage, eduDirItems, eduDirTotal, eduDirLibraryAll, monitoredSchoolNames, loadEduDirectory,
       showEduImportModal, eduImportText, eduImporting, handleEduImportFile, submitEduImport,
-      resetBaseline, cleanupOfflineAssets, cleanupDB, toggleAutoRefresh, manualRefresh,
-      dedupIPs, cleanTitle, copyText, scanAllTargets, toggleStar, toggleIgnore, saveNotes, captureShot, exportCSV, exportHTMLReport,
+      resetBaseline, cleanupOfflineAssets, cleanupDB, downloadBackup, toggleAutoRefresh, manualRefresh,
+      dedupIPs, cleanTitle, copyText, scanAllTargets, cancelScan, toggleStar, toggleIgnore, saveNotes, captureShot, exportCSV, exportHTMLReport,
       refreshAll, openAssetDetail, saveSettings, sendDigestNow, triggerScan, deleteTarget,
       formatEventSummary, formatShortTime, formatFullTime, badgeClass, statusClass
     };

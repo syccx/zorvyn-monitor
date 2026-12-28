@@ -133,3 +133,29 @@ func TestLoopbackHostGuardMiddleware(t *testing.T) {
 		}
 	}
 }
+
+func TestClientIPFromRequest(t *testing.T) {
+	reqLoopback := httptest.NewRequest(http.MethodGet, "/", nil)
+	reqLoopback.RemoteAddr = "127.0.0.1:54321"
+	reqLoopback.Header.Set("X-Forwarded-For", "198.51.100.7, 10.0.0.1")
+	if got := clientIPFromRequest(reqLoopback, false); got != "127.0.0.1" {
+		t.Fatalf("trustProxy=false got %q, want 127.0.0.1", got)
+	}
+	if got := clientIPFromRequest(reqLoopback, true); got != "198.51.100.7" {
+		t.Fatalf("trustProxy=true loopback got %q, want 198.51.100.7", got)
+	}
+
+	reqLoopback.Header.Set("X-Real-IP", "203.0.113.9")
+	if got := clientIPFromRequest(reqLoopback, true); got != "203.0.113.9" {
+		t.Fatalf("trustProxy=true X-Real-IP got %q, want 203.0.113.9", got)
+	}
+
+	// Non-loopback client must never spoof X-Forwarded-For even when trustProxy=true.
+	reqRemote := httptest.NewRequest(http.MethodGet, "/", nil)
+	reqRemote.RemoteAddr = "203.0.113.42:12345"
+	reqRemote.Header.Set("X-Real-IP", "1.2.3.4")
+	reqRemote.Header.Set("X-Forwarded-For", "5.6.7.8")
+	if got := clientIPFromRequest(reqRemote, true); got != "203.0.113.42" {
+		t.Fatalf("remote spoof got %q, want 203.0.113.42", got)
+	}
+}

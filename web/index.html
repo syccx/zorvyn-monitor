@@ -435,7 +435,10 @@
                   <button @click="openTargetBriefing(t)" title="按需生成该目标近 7 天巡检简报（优先使用 AI，不可用时自动切换规则汇总）" class="px-2 py-1.5 text-xs rounded-md text-indigo-300/90 hover:text-indigo-200 hover:bg-indigo-500/10 transition cursor-pointer whitespace-nowrap">简报</button>
                   <button @click="resetBaseline(t.id)" title="清空历史变动并以当前状态重新建立基线（保留星标/备注/测试状态），随后立即扫描" class="px-2 py-1.5 text-xs rounded-md text-sky-300/85 hover:text-sky-200 hover:bg-sky-500/10 transition cursor-pointer whitespace-nowrap">基线</button>
                   <button @click="openEditModal(t)" class="px-2 py-1.5 text-xs rounded-md text-zinc-300 hover:text-white hover:bg-white/[0.07] transition cursor-pointer whitespace-nowrap">编辑</button>
-                  <span v-if="t.scanning" class="px-2 py-1 text-xs rounded-md bg-emerald-500/10 text-emerald-300 select-none whitespace-nowrap">运行中</span>
+                  <template v-if="t.scanning">
+                    <span class="px-2 py-1 text-xs rounded-md bg-emerald-500/10 text-emerald-300 select-none whitespace-nowrap">运行中</span>
+                    <button @click="cancelScan(t.id)" title="立即停止当前巡检任务" class="px-2 py-1 text-xs rounded-md bg-rose-500/15 hover:bg-rose-500/25 text-rose-200 border border-rose-500/30 transition cursor-pointer whitespace-nowrap">停止</button>
+                  </template>
                   <button v-else @click="triggerScan(t.id)" class="px-2.5 py-1.5 text-xs rounded-md bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 font-medium transition cursor-pointer whitespace-nowrap">立即巡检</button>
                   <button @click="deleteTarget(t.id)" title="删除该目标" class="px-1.5 py-1.5 text-xs rounded-md text-zinc-500 hover:text-rose-300 hover:bg-rose-500/10 transition cursor-pointer whitespace-nowrap">删除</button>
                 </div>
@@ -1229,6 +1232,7 @@
                   <button @click="openTargetBriefing(t)" title="按需生成该学校近 7 天巡检简报" class="px-2.5 py-1 rounded-md bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-200 border border-indigo-500/30 cursor-pointer whitespace-nowrap shrink-0">简报</button>
                   <button @click="openEditModal(t)" class="px-2.5 py-1 rounded-md bg-white/[0.06] hover:bg-white/[0.12] text-zinc-200 border border-white/10 cursor-pointer whitespace-nowrap shrink-0">编辑</button>
                   <button v-if="!t.scanning" @click="triggerScan(t.id)" class="px-2.5 py-1 rounded-md bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/35 cursor-pointer whitespace-nowrap shrink-0">巡检</button>
+                  <button v-else @click="cancelScan(t.id)" title="停止当前巡检" class="px-2.5 py-1 rounded-md bg-rose-500/15 hover:bg-rose-500/25 text-rose-200 border border-rose-500/30 cursor-pointer whitespace-nowrap shrink-0">停止</button>
                   <button @click="deleteTarget(t.id)" class="px-2.5 py-1 rounded-md bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 border border-rose-500/25 cursor-pointer whitespace-nowrap shrink-0">删除</button>
                 </div>
               </div>
@@ -2071,9 +2075,16 @@
                       <div class="rounded-xl p-4 bg-black/40 border border-white/[0.07] flex flex-wrap items-center justify-between gap-3">
                         <div class="min-w-0 flex-1">
                           <div class="text-sm text-rose-200 font-medium">清理 30 天前旧事件并压缩数据库</div>
-                          <div class="text-xs text-zinc-500 mt-1">删除过期变动日志并执行 SQLite 压缩回收空间（不影响资产台账）</div>
+                          <div class="text-xs text-zinc-500 mt-1">删除过期变动日志并执行 SQLite VACUUM 压缩回收空间（不影响资产台账）</div>
                         </div>
                         <button type="button" @click="cleanupDB" class="px-3.5 py-2 text-xs rounded-lg bg-rose-500/[0.08] hover:bg-rose-500/15 text-rose-300 border border-rose-500/20 cursor-pointer transition shrink-0">清理并压缩</button>
+                      </div>
+                      <div class="rounded-xl p-4 bg-black/40 border border-white/[0.07] flex flex-wrap items-center justify-between gap-3">
+                        <div class="min-w-0 flex-1">
+                          <div class="text-sm text-emerald-200 font-medium">导出 SQLite 一致性热备</div>
+                          <div class="text-xs text-zinc-500 mt-1">使用 VACUUM INTO 在线导出单文件数据库快照，不中断当前读写与巡检</div>
+                        </div>
+                        <button type="button" @click="downloadBackup" class="px-3.5 py-2 text-xs rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-200 border border-emerald-500/30 cursor-pointer transition shrink-0">一键热备 (.db)</button>
                       </div>
                       <div class="rounded-xl p-4 bg-black/40 border border-white/[0.07] flex flex-wrap items-center justify-between gap-3">
                         <div class="min-w-0 flex-1">
@@ -2391,6 +2402,33 @@
           <button @click="showEduImportModal = false" class="px-4 py-2 text-xs rounded-lg bg-white/[0.04] hover:bg-white/[0.09] text-zinc-300 cursor-pointer">取消</button>
           <button @click="submitEduImport" :disabled="eduImporting" class="px-4 py-2 text-xs font-semibold rounded-lg bg-emerald-400 hover:bg-emerald-300 disabled:opacity-50 text-emerald-950 cursor-pointer transition">
             {{ eduImporting ? '正在导入…' : '确认导入并入库' }}
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Batch Notes Modal -->
+    <div v-if="batchNotesModalOpen" class="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4" @click.self="batchNotesModalOpen = false">
+      <div class="bg-[#11151D] border border-white/15 rounded-2xl w-full max-w-lg p-6 space-y-4 shadow-2xl">
+        <div class="flex items-center justify-between">
+          <h3 class="text-lg font-semibold text-white">批量设置备注（已选 {{ selectedAssetIds.length }} 项）</h3>
+          <button @click="batchNotesModalOpen = false" class="text-zinc-500 hover:text-white cursor-pointer text-sm px-1">✕</button>
+        </div>
+        <div class="flex items-center gap-2 text-xs">
+          <button type="button" @click="batchNotesMode = 'replace'" :class="batchNotesMode === 'replace' ? 'bg-indigo-500/25 text-indigo-200 border-indigo-500/40' : 'bg-white/[0.04] text-zinc-400 border-white/10'" class="px-3 py-1.5 rounded-lg border cursor-pointer transition">覆盖原备注</button>
+          <button type="button" @click="batchNotesMode = 'append'" :class="batchNotesMode === 'append' ? 'bg-emerald-500/20 text-emerald-200 border-emerald-500/40' : 'bg-white/[0.04] text-zinc-400 border-white/10'" class="px-3 py-1.5 rounded-lg border cursor-pointer transition">追加到末尾</button>
+          <button type="button" @click="batchNotesMode = 'clear'" :class="batchNotesMode === 'clear' ? 'bg-rose-500/20 text-rose-200 border-rose-500/40' : 'bg-white/[0.04] text-zinc-400 border-white/10'" class="px-3 py-1.5 rounded-lg border cursor-pointer transition">清空备注</button>
+        </div>
+        <textarea v-if="batchNotesMode !== 'clear'" v-model="batchNotesDraft" rows="4"
+          placeholder="例如：2026-12 已复测无弱口令 / 归属教务处待跟进..."
+          class="w-full px-3.5 py-2.5 text-sm rounded-xl bg-black/40 border border-white/10 text-zinc-100 placeholder-zinc-600 focus:outline-none focus:border-emerald-400/60"></textarea>
+        <p v-else class="text-xs text-rose-200/90 bg-rose-500/10 border border-rose-500/25 rounded-xl px-3.5 py-3">
+          将清空全部已选 {{ selectedAssetIds.length }} 条资产的备注内容（单事务原子执行）。
+        </p>
+        <div class="flex justify-end gap-2 pt-1">
+          <button type="button" @click="batchNotesModalOpen = false" class="px-4 py-2 text-xs rounded-lg bg-white/[0.04] hover:bg-white/[0.09] text-zinc-300 cursor-pointer">取消</button>
+          <button type="button" @click="submitBatchNotes" :disabled="batchWorking" class="px-4 py-2 text-xs font-semibold rounded-lg bg-emerald-400 hover:bg-emerald-300 disabled:opacity-50 text-emerald-950 cursor-pointer transition">
+            {{ batchWorking ? '提交中…' : '确认应用' }}
           </button>
         </div>
       </div>

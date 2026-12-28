@@ -206,3 +206,33 @@ func TestCancelTargetAndSaveScanBatchDeletedTarget(t *testing.T) {
 		t.Fatalf("SaveScanBatch for deleted target = %v, want ErrTargetNotFound", err)
 	}
 }
+
+func TestLastScansPersistedAndPurgeTargetState(t *testing.T) {
+	st, err := store.New(filepath.Join(t.TempDir(), "persist_scans.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	if err := st.SetSetting(recentScansDBKey, `[{"target_id":7,"root_domain":"demo.edu.cn","hosts_found":42,"events_count":3,"finished_at":"12:00:00"}]`); err != nil {
+		t.Fatal(err)
+	}
+	sched := New(st, collector.New(2))
+	scans := sched.RecentScans()
+	if len(scans) != 1 || scans[0].RootDomain != "demo.edu.cn" || scans[0].HostsFound != 42 {
+		t.Fatalf("expected hydrated recent scan, got %+v", scans)
+	}
+
+	sched.mu.Lock()
+	sched.flapRounds["7|a.demo.edu.cn"] = 1
+	sched.flapRounds["8|b.other.edu.cn"] = 1
+	sched.mu.Unlock()
+	sched.PurgeTargetState(7)
+	sched.mu.Lock()
+	_, has7 := sched.flapRounds["7|a.demo.edu.cn"]
+	_, has8 := sched.flapRounds["8|b.other.edu.cn"]
+	sched.mu.Unlock()
+	if has7 || !has8 {
+		t.Fatalf("PurgeTargetState failed: has7=%v has8=%v", has7, has8)
+	}
+}

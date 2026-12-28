@@ -189,6 +189,140 @@ func (s *Store) UpdateAssetTestStatus(id int64, testStatus string, notes *string
 	return nil
 }
 
+// MarkHostsRetest transitions tested_safe assets to retest when substantive changes occur.
+func (s *Store) MarkHostsRetest(targetID int64, hosts []string) (int64, error) {
+	if len(hosts) == 0 {
+		return 0, nil
+	}
+	tx, err := s.wdb.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	stmt, err := tx.Prepare(`UPDATE assets SET test_status = 'retest' WHERE target_id = ? AND host = ? AND test_status = 'tested_safe'`)
+	if err != nil {
+		return 0, err
+	}
+	defer stmt.Close()
+	var total int64
+	for _, h := range hosts {
+		h = strings.TrimSpace(h)
+		if h == "" {
+			continue
+		}
+		res, err := stmt.Exec(targetID, h)
+		if err != nil {
+			return 0, err
+		}
+		n, _ := res.RowsAffected()
+		total += n
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return total, nil
+}
+
+// BatchAssetUpdate defines an atomic multi-asset metadata update applied inside one transaction.
+type BatchAssetUpdate struct {
+	TestStatus *string `json:"test_status"`
+	Notes      *string `json:"notes"`
+	NotesMode  string  `json:"notes_mode"` // "replace" (default) | "append" | "clear"
+	Starred    *bool   `json:"starred"`
+	Ignored    *bool   `json:"ignored"`
+}
+
+// BatchUpdateAssets applies metadata updates to up to 2,000 deduplicated asset IDs in a single transaction.
+func (s *Store) BatchUpdateAssets(ids []int64, req BatchAssetUpdate) (int64, error) {
+	seen := make(map[int64]struct{}, len(ids))
+	clean := make([]int64, 0, len(ids))
+	for _, id := range ids {
+		if id <= 0 {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		clean = append(clean, id)
+		if len(clean) >= 2000 {
+			break
+		}
+	}
+	if len(clean) == 0 {
+		return 0, nil
+	}
+	setClauses := make([]string, 0, 5)
+	args := make([]any, 0, 6)
+	if req.TestStatus != nil {
+		setClauses = append(setClauses, `test_status = ?`)
+		args = append(args, *req.TestStatus)
+	}
+	if req.Starred != nil {
+		setClauses = append(setClauses, `starred = ?`)
+		args = append(args, boolToInt(*req.Starred))
+	}
+	if req.Ignored != nil {
+		if *req.Ignored {
+			setClauses = append(setClauses, `ignored = 1`, `effective_online = 0`)
+		} else {
+			setClauses = append(setClauses, `ignored = 0`, `effective_online = CASE WHEN online = 1 AND service_state IN ('live','auth','banner') THEN 1 ELSE 0 END`)
+		}
+	}
+	switch req.NotesMode {
+	case "clear":
+		setClauses = append(setClauses, `notes = ''`)
+	case "append":
+		if req.Notes != nil && strings.TrimSpace(*req.Notes) != "" {
+			n := strings.TrimSpace(*req.Notes)
+			setClauses = append(setClauses, `notes = CASE WHEN TRIM(COALESCE(notes,'')) = '' THEN ? ELSE notes || char(10) || ? END`)
+			args = append(args, n, n)
+		}
+	case "", "replace":
+		if req.Notes != nil {
+			setClauses = append(setClauses, `notes = ?`)
+			args = append(args, strings.TrimSpace(*req.Notes))
+		}
+	}
+	if len(setClauses) == 0 {
+		return 0, nil
+	}
+
+	tx, err := s.wdb.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+
+	var total int64
+	const chunkSize = 400
+	for start := 0; start < len(clean); start += chunkSize {
+		end := start + chunkSize
+		if end > len(clean) {
+			end = len(clean)
+		}
+		chunk := clean[start:end]
+		ph := make([]string, len(chunk))
+		qArgs := make([]any, 0, len(args)+len(chunk))
+		qArgs = append(qArgs, args...)
+		for i, id := range chunk {
+			ph[i] = "?"
+			qArgs = append(qArgs, id)
+		}
+		query := `UPDATE assets SET ` + strings.Join(setClauses, ", ") + ` WHERE id IN (` + strings.Join(ph, ",") + `)`
+		res, err := tx.Exec(query, qArgs...)
+		if err != nil {
+			return 0, err
+		}
+		n, _ := res.RowsAffected()
+		total += n
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return total, nil
+}
+
 func (s *Store) GlobalSearchAssets(q string, limit int) ([]model.Asset, error) {
 	if limit <= 0 || limit > 100 {
 		limit = 30

@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
+	"time"
 	"zorvyn-monitor/internal/collector"
 	"zorvyn-monitor/internal/model"
 	"zorvyn-monitor/internal/store"
@@ -254,6 +256,51 @@ func (s *Server) handleUpdateTestStatus(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, 200, map[string]string{"test_status": body.TestStatus})
 }
 
+func (s *Server) handleBatchUpdateAssets(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		IDs        []int64 `json:"ids"`
+		TestStatus *string `json:"test_status"`
+		Notes      *string `json:"notes"`
+		NotesMode  string  `json:"notes_mode"`
+		Starred    *bool   `json:"starred"`
+		Ignored    *bool   `json:"ignored"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, 400, "invalid JSON")
+		return
+	}
+	if len(body.IDs) == 0 {
+		writeErr(w, 400, "ids is required")
+		return
+	}
+	if body.TestStatus != nil {
+		switch *body.TestStatus {
+		case "", "tested_safe", "tested_vuln", "retest":
+		default:
+			writeErr(w, 400, "invalid test_status")
+			return
+		}
+	}
+	switch body.NotesMode {
+	case "", "replace", "append", "clear":
+	default:
+		writeErr(w, 400, "invalid notes_mode")
+		return
+	}
+	updated, err := s.store.BatchUpdateAssets(body.IDs, store.BatchAssetUpdate{
+		TestStatus: body.TestStatus,
+		Notes:      body.Notes,
+		NotesMode:  body.NotesMode,
+		Starred:    body.Starred,
+		Ignored:    body.Ignored,
+	})
+	if err != nil {
+		writeErr(w, 500, "internal database error")
+		return
+	}
+	writeJSON(w, 200, map[string]any{"updated": updated})
+}
+
 func (s *Server) handleGlobalSearch(w http.ResponseWriter, r *http.Request) {
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
 	if q == "" {
@@ -286,7 +333,35 @@ func (s *Server) handleCleanup(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, "internal database error")
 		return
 	}
-	writeJSON(w, 200, map[string]any{"deleted": deleted, "days": days})
+	vacuumed := false
+	vacParam := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("vacuum")))
+	if vacParam == "1" || vacParam == "true" {
+		if err := s.store.Vacuum(); err == nil {
+			vacuumed = true
+		}
+	}
+	writeJSON(w, 200, map[string]any{"deleted": deleted, "days": days, "vacuumed": vacuumed})
+}
+
+func (s *Server) handleBackupDB(w http.ResponseWriter, r *http.Request) {
+	f, err := os.CreateTemp("", "zorvyn-backup-*.db")
+	if err != nil {
+		writeErr(w, 500, "无法创建临时备份文件")
+		return
+	}
+	tmpPath := f.Name()
+	_ = f.Close()
+	_ = os.Remove(tmpPath)
+	defer os.Remove(tmpPath)
+
+	if err := s.store.ExportHotBackup(tmpPath); err != nil {
+		writeErr(w, 500, "热备导出失败: "+err.Error())
+		return
+	}
+	filename := "zorvyn-monitor-backup-" + time.Now().Format("20060102-150405") + ".db"
+	w.Header().Set("Content-Type", "application/x-sqlite3")
+	w.Header().Set("Content-Disposition", `attachment; filename="`+filename+`"`)
+	http.ServeFile(w, r, tmpPath)
 }
 
 func (s *Server) handleCleanupOffline(w http.ResponseWriter, r *http.Request) {

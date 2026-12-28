@@ -25,7 +25,21 @@ func (s *Store) CleanupOldEvents(days int) (int64, error) {
 	return deleted, nil
 }
 
-// CleanupOrphanScreenshots deletes *.png files in dir that are not referenced by any asset
+// Vacuum checkpoints the WAL and runs VACUUM to reclaim freed SQLite pages.
+func (s *Store) Vacuum() error {
+	_, _ = s.wdb.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
+	_, err := s.wdb.Exec(`VACUUM`)
+	return err
+}
+
+// ExportHotBackup writes a consistent single-file SQLite snapshot to dstPath using VACUUM INTO.
+func (s *Store) ExportHotBackup(dstPath string) error {
+	_, _ = s.wdb.Exec(`PRAGMA wal_checkpoint(PASSIVE)`)
+	_, err := s.wdb.Exec(`VACUUM INTO ?`, dstPath)
+	return err
+}
+
+// CleanupOrphanScreenshots deletes *.png and *.jpg files in dir that are not referenced by any asset
 // screenshot column and whose mtime is older than 1 hour.
 func (s *Store) CleanupOrphanScreenshots(dir string) (int, error) {
 	entries, err := os.ReadDir(dir)
@@ -59,7 +73,8 @@ func (s *Store) CleanupOrphanScreenshots(dir string) (int, error) {
 			continue
 		}
 		name := e.Name()
-		if !strings.HasSuffix(strings.ToLower(name), ".png") {
+		lowName := strings.ToLower(name)
+		if !strings.HasSuffix(lowName, ".png") && !strings.HasSuffix(lowName, ".jpg") {
 			continue
 		}
 		if _, ok := referenced[name]; ok {

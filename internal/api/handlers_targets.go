@@ -180,6 +180,7 @@ func (s *Server) handleDeleteTarget(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.scheduler.CancelTarget(id)
+	s.scheduler.PurgeTargetState(id)
 	if err := s.store.DeleteTarget(id); err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -231,6 +232,20 @@ func (s *Server) handleTriggerScan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 202, map[string]string{"status": "scan started"})
+}
+
+func (s *Server) handleCancelScan(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeErr(w, 400, "invalid id")
+		return
+	}
+	if !s.scheduler.IsRunning(id) {
+		writeJSON(w, 200, map[string]string{"status": "not_running"})
+		return
+	}
+	s.scheduler.CancelTarget(id)
+	writeJSON(w, 200, map[string]string{"status": "cancelled"})
 }
 
 func (s *Server) handleTargetBriefing(w http.ResponseWriter, r *http.Request) {

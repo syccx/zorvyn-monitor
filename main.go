@@ -32,7 +32,24 @@ func main() {
 	dbPath := flag.String("db", "zorvyn-monitor.db", "SQLite database file path")
 	concurrency := flag.Int("concurrency", 8, "Max concurrent polite HTTP/DNS probes")
 	password := flag.String("password", "", "Optional Basic Auth password for public VPS deployment (or set ZORVYN_PASSWORD env var)")
+	trustProxy := flag.Bool("trust-proxy", false, "Trust X-Real-IP / X-Forwarded-For from loopback reverse proxy for rate limiting (or set ZORVYN_TRUST_PROXY=1)")
+	healthcheck := flag.String("healthcheck", "", "Issue an HTTP GET healthcheck to the given URL and exit 0 on 2xx (for container HEALTHCHECK)")
 	flag.Parse()
+	if *healthcheck != "" {
+		hcClient := &http.Client{Timeout: 3 * time.Second}
+		resp, err := hcClient.Get(*healthcheck)
+		if err != nil {
+			log.Printf("healthcheck failed: %v", err)
+			os.Exit(1)
+		}
+		resp.Body.Close()
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			log.Printf("healthcheck returned status %d", resp.StatusCode)
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
+	effectiveTrustProxy := *trustProxy || os.Getenv("ZORVYN_TRUST_PROXY") == "1"
 	effectivePassword := *password
 	if effectivePassword == "" {
 		effectivePassword = os.Getenv("ZORVYN_PASSWORD")
@@ -141,7 +158,7 @@ func main() {
 		handler = loopbackHostGuardMiddleware(handler)
 	}
 	if effectivePassword != "" {
-		handler = basicAuthMiddleware(effectivePassword, handler)
+		handler = basicAuthMiddlewareWithOptions(effectivePassword, newAuthRateLimiter(), effectiveTrustProxy, handler)
 		log.Println("已启用 Web Basic Auth 访问保护 (用户名任意，密码为 -password 参数或 ZORVYN_PASSWORD 环境变量)")
 	}
 	if isNonLoopbackListen(*addr) {
@@ -311,14 +328,40 @@ func clientIPFromRemoteAddr(remoteAddr string) string {
 	return strings.TrimSpace(remoteAddr)
 }
 
+func clientIPFromRequest(r *http.Request, trustProxy bool) string {
+	remoteIP := clientIPFromRemoteAddr(r.RemoteAddr)
+	if trustProxy {
+		if parsed := net.ParseIP(remoteIP); parsed != nil && parsed.IsLoopback() {
+			if realIP := strings.TrimSpace(r.Header.Get("X-Real-IP")); realIP != "" {
+				if p := net.ParseIP(realIP); p != nil {
+					return p.String()
+				}
+			}
+			if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
+				for _, part := range strings.Split(xff, ",") {
+					candidate := strings.TrimSpace(part)
+					if p := net.ParseIP(candidate); p != nil {
+						return p.String()
+					}
+				}
+			}
+		}
+	}
+	return remoteIP
+}
+
 func basicAuthMiddleware(password string, next http.Handler) http.Handler {
-	return basicAuthMiddlewareWithLimiter(password, newAuthRateLimiter(), next)
+	return basicAuthMiddlewareWithOptions(password, newAuthRateLimiter(), false, next)
 }
 
 func basicAuthMiddlewareWithLimiter(password string, limiter *authRateLimiter, next http.Handler) http.Handler {
+	return basicAuthMiddlewareWithOptions(password, limiter, false, next)
+}
+
+func basicAuthMiddlewareWithOptions(password string, limiter *authRateLimiter, trustProxy bool, next http.Handler) http.Handler {
 	want := sha256.Sum256([]byte(password))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		ip := clientIPFromRemoteAddr(r.RemoteAddr)
+		ip := clientIPFromRequest(r, trustProxy)
 		if blocked, _ := limiter.isBlocked(ip); blocked {
 			w.Header().Set("Retry-After", "300")
 			http.Error(w, "Too Many Requests: temporarily locked due to repeated authentication failures", http.StatusTooManyRequests)

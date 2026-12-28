@@ -1,6 +1,7 @@
 package store
 
 import (
+	"os"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -416,5 +417,125 @@ func TestGlobalSearchFTS5AndShortQuery(t *testing.T) {
 	resPct, err := st.GlobalSearchAssets("%", 10)
 	if err != nil || len(resPct) != 1 || resPct[0].Host != "pct_test.ftstest.edu.cn" {
 		t.Fatalf("percent literal search = %+v, err=%v", resPct, err)
+	}
+}
+
+func TestMarkHostsRetest(t *testing.T) {
+	st, err := New(filepath.Join(t.TempDir(), "retest.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	target := &model.Target{Name: "t", RootDomain: "retest.edu.cn", Enabled: true}
+	if err := st.CreateTarget(target); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SaveScanBatch(target.ID, []model.Asset{
+		{TargetID: target.ID, Host: "safe.retest.edu.cn", Online: true, StatusCode: 200},
+		{TargetID: target.ID, Host: "vuln.retest.edu.cn", Online: true, StatusCode: 200},
+		{TargetID: target.ID, Host: "none.retest.edu.cn", Online: true, StatusCode: 200},
+	}, nil, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	list, err := st.GetAssetsByTarget(target.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range list {
+		switch a.Host {
+		case "safe.retest.edu.cn":
+			_ = st.UpdateAssetTestStatus(a.ID, "tested_safe", nil)
+		case "vuln.retest.edu.cn":
+			_ = st.UpdateAssetTestStatus(a.ID, "tested_vuln", nil)
+		}
+	}
+	flipped, err := st.MarkHostsRetest(target.ID, []string{"safe.retest.edu.cn", "vuln.retest.edu.cn", "none.retest.edu.cn"})
+	if err != nil || flipped != 1 {
+		t.Fatalf("MarkHostsRetest flipped=%d err=%v, want 1", flipped, err)
+	}
+	after, _ := st.GetAssetsByTarget(target.ID)
+	statusByHost := map[string]string{}
+	for _, a := range after {
+		statusByHost[a.Host] = a.TestStatus
+	}
+	if statusByHost["safe.retest.edu.cn"] != "retest" || statusByHost["vuln.retest.edu.cn"] != "tested_vuln" || statusByHost["none.retest.edu.cn"] != "" {
+		t.Fatalf("unexpected statuses after MarkHostsRetest: %+v", statusByHost)
+	}
+}
+
+func TestBatchUpdateAssetsAndHotBackup(t *testing.T) {
+	st, err := New(filepath.Join(t.TempDir(), "batch.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	target := &model.Target{Name: "t", RootDomain: "batch.edu.cn", Enabled: true}
+	if err := st.CreateTarget(target); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SaveScanBatch(target.ID, []model.Asset{
+		{TargetID: target.ID, Host: "a.batch.edu.cn", Online: true, StatusCode: 200, ServiceState: model.ServiceStateLive, EffectiveOnline: true},
+		{TargetID: target.ID, Host: "b.batch.edu.cn", Online: true, StatusCode: 200, ServiceState: model.ServiceStateLive, EffectiveOnline: true},
+	}, nil, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	list, _ := st.GetAssetsByTarget(target.ID)
+	ids := []int64{list[0].ID, list[1].ID, list[0].ID}
+
+	safe := "tested_safe"
+	note1 := "第一轮备注"
+	star := true
+	ign := true
+	n, err := st.BatchUpdateAssets(ids, BatchAssetUpdate{TestStatus: &safe, Notes: &note1, NotesMode: "replace", Starred: &star, Ignored: &ign})
+	if err != nil || n != 2 {
+		t.Fatalf("BatchUpdateAssets replace got n=%d err=%v", n, err)
+	}
+	note2 := "追加复测"
+	_, err = st.BatchUpdateAssets([]int64{list[0].ID}, BatchAssetUpdate{Notes: &note2, NotesMode: "append"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ignOff := false
+	_, err = st.BatchUpdateAssets([]int64{list[0].ID}, BatchAssetUpdate{Ignored: &ignOff})
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, _ := st.GetAssetsByTarget(target.ID)
+	byHost := map[string]model.Asset{}
+	for _, a := range after {
+		byHost[a.Host] = a
+	}
+	aRow := byHost["a.batch.edu.cn"]
+	bRow := byHost["b.batch.edu.cn"]
+	if aRow.Notes != "第一轮备注\n追加复测" || !aRow.Starred || aRow.Ignored || !aRow.EffectiveOnline || aRow.TestStatus != "tested_safe" {
+		t.Fatalf("unexpected row a: %+v", aRow)
+	}
+	if !bRow.Ignored || bRow.EffectiveOnline {
+		t.Fatalf("row b should stay ignored with effective_online=false: %+v", bRow)
+	}
+	_, err = st.BatchUpdateAssets([]int64{list[0].ID}, BatchAssetUpdate{NotesMode: "clear"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	after2, _ := st.GetAssetsByTarget(target.ID)
+	for _, a := range after2 {
+		if a.Host == "a.batch.edu.cn" && a.Notes != "" {
+			t.Fatalf("expected notes cleared, got %q", a.Notes)
+		}
+	}
+
+	backupPath := filepath.Join(t.TempDir(), "hot-backup.db")
+	if err := st.ExportHotBackup(backupPath); err != nil {
+		t.Fatalf("ExportHotBackup failed: %v", err)
+	}
+	data, err := os.ReadFile(backupPath)
+	if err != nil {
+		t.Fatalf("read backup failed: %v", err)
+	}
+	const sqliteHeader = "SQLite format 3\x00"
+	if len(data) < len(sqliteHeader) || string(data[:len(sqliteHeader)]) != sqliteHeader {
+		t.Fatalf("backup file missing SQLite header")
 	}
 }

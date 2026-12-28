@@ -2,9 +2,11 @@ package scheduler
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
+	"runtime/debug"
 	"sort"
 	"strings"
 	"sync"
@@ -49,8 +51,13 @@ type Scheduler struct {
 	flapRounds map[string]int
 }
 
+const (
+	maxRecentScans    = 30
+	recentScansDBKey  = "recent_scan_runs_json"
+)
+
 func New(st *store.Store, col *collector.Collector) *Scheduler {
-	return &Scheduler{
+	s := &Scheduler{
 		store:      st,
 		collector:  col,
 		running:    make(map[int64]bool),
@@ -59,6 +66,18 @@ func New(st *store.Store, col *collector.Collector) *Scheduler {
 		scanSem:    make(chan struct{}, maxConcurrentScans),
 		flapRounds: make(map[string]int),
 	}
+	if st != nil {
+		if raw := strings.TrimSpace(st.GetSetting(recentScansDBKey)); raw != "" {
+			var loaded []model.ScanSummary
+			if err := json.Unmarshal([]byte(raw), &loaded); err == nil {
+				if len(loaded) > maxRecentScans {
+					loaded = loaded[:maxRecentScans]
+				}
+				s.lastScans = loaded
+			}
+		}
+	}
+	return s
 }
 
 // CancelTarget cancels any active or queued scan for targetID.
@@ -69,6 +88,18 @@ func (s *Scheduler) CancelTarget(targetID int64) {
 	if cancel != nil {
 		cancel()
 	}
+}
+
+// PurgeTargetState removes in-memory flap tracking state belonging to a deleted target.
+func (s *Scheduler) PurgeTargetState(targetID int64) {
+	prefix := fmt.Sprintf("%d|", targetID)
+	s.mu.Lock()
+	for k := range s.flapRounds {
+		if strings.HasPrefix(k, prefix) {
+			delete(s.flapRounds, k)
+		}
+	}
+	s.mu.Unlock()
 }
 
 func (s *Scheduler) GetProgress(targetID int64) *ScanProgress {
@@ -179,7 +210,11 @@ func (s *Scheduler) checkDueTargets(ctx context.Context) {
 		if !t.Enabled {
 			continue
 		}
-		if t.LastScanAt == nil || now.Sub(*t.LastScanAt) >= time.Duration(t.IntervalHours)*time.Hour {
+		interval := t.IntervalHours
+		if interval <= 0 {
+			interval = 24
+		}
+		if t.LastScanAt == nil || now.Sub(*t.LastScanAt) >= time.Duration(interval)*time.Hour {
 			_ = s.TriggerScan(t.ID)
 		}
 	}
@@ -214,7 +249,7 @@ func (s *Scheduler) RunTarget(ctx context.Context, targetID int64) error {
 
 // runTargetReserved executes a scan for a target whose running[targetID] slot is already true.
 // It always clears the running/progress/cancels entries on return.
-func (s *Scheduler) runTargetReserved(parentCtx context.Context, targetID int64) error {
+func (s *Scheduler) runTargetReserved(parentCtx context.Context, targetID int64) (retErr error) {
 	ctx, cancel := context.WithCancel(parentCtx)
 	s.mu.Lock()
 	s.cancels[targetID] = cancel
@@ -222,6 +257,10 @@ func (s *Scheduler) runTargetReserved(parentCtx context.Context, targetID int64)
 
 	scanStarted := time.Now()
 	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("[scan] panic recovered target=%d: %v\n%s", targetID, r, debug.Stack())
+			retErr = fmt.Errorf("scan panic: %v", r)
+		}
 		cancel()
 		s.mu.Lock()
 		delete(s.cancels, targetID)
@@ -764,6 +803,7 @@ func (s *Scheduler) runTargetReserved(parentCtx context.Context, targetID int64)
 	// 首次扫描仅建立资产基线，不生成资产变动事件；后续巡检才执行 Diff 告警。
 	isFirstScan := target.LastScanAt == nil
 	var events []model.AssetEvent
+	var retestHosts []string
 	if !isFirstScan {
 		// Debounce single-round gateway-noise state flaps on previously effective business
 		// assets BEFORE diffing so neither fake STATUS_CHANGE/TITLE_CHANGE events nor DB
@@ -779,6 +819,29 @@ func (s *Scheduler) runTargetReserved(parentCtx context.Context, targetID int64)
 			knownSeen[h] = true
 		}
 		events = diff.FilterPreviouslySeenEvents(events, knownSeen)
+		// Auto-retest closed loop: substantive changes on tested_safe assets flip them to retest.
+		const retestNote = "【已测资产变更·已自动标为待复测】"
+		retestSet := make(map[string]struct{})
+		for i := range events {
+			ev := &events[i]
+			switch ev.EventType {
+			case model.EventTitleChange, model.EventDOMChange, model.EventStatusChange, model.EventAssetOnline, model.EventExposureRisk:
+			default:
+				continue
+			}
+			if prev, ok := prevByHost[ev.Host]; ok && prev.TestStatus == "tested_safe" {
+				retestSet[ev.Host] = struct{}{}
+				if !strings.Contains(ev.Summary, retestNote) {
+					ev.Summary = strings.TrimSpace(ev.Summary) + " " + retestNote
+				}
+			}
+		}
+		if len(retestSet) > 0 {
+			retestHosts = make([]string, 0, len(retestSet))
+			for h := range retestSet {
+				retestHosts = append(retestHosts, h)
+			}
+		}
 		// Wildcard DNS zones are reported only on subsequent inspection rounds (never on
 		// the first baseline scan, where every zone would look like a "new" finding).
 		events = append(events, s.buildWildcardZoneEvents(targetID, currAssets)...)
@@ -808,6 +871,13 @@ func (s *Scheduler) runTargetReserved(parentCtx context.Context, targetID int64)
 		log.Printf("[scan] save batch error for %s: %v", target.RootDomain, err)
 		return err
 	}
+	if len(retestHosts) > 0 {
+		if flipped, err := s.store.MarkHostsRetest(targetID, retestHosts); err != nil {
+			log.Printf("[scan] mark retest error for %s: %v", target.RootDomain, err)
+		} else if flipped > 0 {
+			log.Printf("[scan] 已将 %d 个发生变更的「已测·无漏洞」资产自动标为待复测 (%s)", flipped, target.RootDomain)
+		}
+	}
 	seenSlice := make([]string, 0, len(seenSnapshotSet))
 	for h := range seenSnapshotSet {
 		seenSlice = append(seenSlice, h)
@@ -827,10 +897,11 @@ func (s *Scheduler) runTargetReserved(parentCtx context.Context, targetID int64)
 		if pluginCfg.AIScanSummary {
 			// After the scan the school gets one humanized summary (AI written when configured,
 			// rule based otherwise) instead of a flat list of raw events.
+			// Use parentCtx (scheduler lifecycle) so defer cancel() of this scan does not abort it.
 			s.wg.Add(1)
 			go func() {
 				defer s.wg.Done()
-				s.pushScanInsight(ctx, targetID, events, pluginCfg)
+				s.pushScanInsight(parentCtx, targetID, events, pluginCfg)
 			}()
 		} else if target.WebhookURL != "" {
 			notifyEvents := notifier.FilterEvents(events, pluginCfg.WebhookEventTypes, pluginCfg.WebhookMinSeverity)
@@ -854,18 +925,23 @@ func (s *Scheduler) runTargetReserved(parentCtx context.Context, targetID int64)
 	}
 	s.mu.Lock()
 	s.lastScans = append([]model.ScanSummary{summary}, s.lastScans...)
-	if len(s.lastScans) > 20 {
-		s.lastScans = s.lastScans[:20]
+	if len(s.lastScans) > maxRecentScans {
+		s.lastScans = s.lastScans[:maxRecentScans]
 	}
+	scansSnapshot, marshalErr := json.Marshal(s.lastScans)
 	s.mu.Unlock()
+	if marshalErr == nil {
+		_ = s.store.SetSetting(recentScansDBKey, string(scansSnapshot))
+	}
 
 	log.Printf("[scan] done target=%s hosts=%d events=%d", target.RootDomain, len(currAssets), len(events))
 
 	if pluginCfg.AutoScreenshot {
+		// Use parentCtx (scheduler lifecycle) so defer cancel() of this scan does not abort screenshots.
 		s.wg.Add(1)
 		go func() {
 			defer s.wg.Done()
-			s.autoCaptureSnapshots(ctx, targetID, events, isFirstScan)
+			s.autoCaptureSnapshots(parentCtx, targetID, events, isFirstScan)
 		}()
 	}
 	return nil
@@ -911,7 +987,11 @@ func (s *Scheduler) autoCaptureSnapshots(ctx context.Context, targetID int64, ev
 		wg.Add(1)
 		go func(a model.Asset) {
 			defer wg.Done()
-			sem <- struct{}{}
+			select {
+			case sem <- struct{}{}:
+			case <-ctx.Done():
+				return
+			}
 			defer func() { <-sem }()
 
 			scheme := a.Scheme
