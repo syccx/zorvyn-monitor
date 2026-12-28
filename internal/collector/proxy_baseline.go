@@ -316,14 +316,12 @@ func (c *Collector) ApplyGatewayBaselines(ctx context.Context, assets []model.As
 
 	// Collect candidate IP groups to probe (shared by >=4 distinct hosts)
 	var candidateGroups []*targetGroup
-	seenProbeKey := map[string]bool{}
-	for gk, g := range groups {
+	for _, g := range groups {
 		// Count distinct hostnames for this IP across all ports (a gateway IP often serves many domains on :80/:443)
 		distinctHosts := len(ipHostSet[g.key])
 		if distinctHosts >= 5 && len(g.hosts) >= 2 {
 			g.hosts = dedupHostIndices(assets, g.hosts)
 			candidateGroups = append(candidateGroups, g)
-			seenProbeKey[gk] = true
 		}
 	}
 	sort.Slice(candidateGroups, func(i, j int) bool {

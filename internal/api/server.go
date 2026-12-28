@@ -42,6 +42,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/targets/{id}", s.handleDeleteTarget)
 	mux.HandleFunc("POST /api/targets/{id}/reset-baseline", s.handleResetBaseline)
 	mux.HandleFunc("POST /api/targets/{id}/scan", s.handleTriggerScan)
+	mux.HandleFunc("POST /api/targets/{id}/briefing", s.handleTargetBriefing)
 	mux.HandleFunc("POST /api/webhook/test", s.handleTestWebhook)
 	mux.HandleFunc("POST /api/ai/test", s.handleTestAI)
 	mux.HandleFunc("POST /api/fofa/test", s.handleTestFofa)

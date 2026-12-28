@@ -2,6 +2,8 @@ package store
 
 import (
 	"database/sql"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 	"zorvyn-monitor/internal/model"
@@ -19,6 +21,57 @@ func (s *Store) CleanupOldEvents(days int) (int64, error) {
 	deleted, _ := res.RowsAffected()
 	if deleted > 0 {
 		_, _ = s.wdb.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
+	}
+	return deleted, nil
+}
+
+// CleanupOrphanScreenshots deletes *.png files in dir that are not referenced by any asset
+// screenshot column and whose mtime is older than 1 hour.
+func (s *Store) CleanupOrphanScreenshots(dir string) (int, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return 0, nil
+		}
+		return 0, err
+	}
+	rows, err := s.db.Query(`SELECT COALESCE(screenshot, '') FROM assets WHERE screenshot != ''`)
+	if err != nil {
+		return 0, err
+	}
+	referenced := make(map[string]struct{})
+	for rows.Next() {
+		var name string
+		if rows.Scan(&name) == nil && name != "" {
+			referenced[filepath.Base(name)] = struct{}{}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return 0, err
+	}
+	rows.Close()
+
+	cutoff := time.Now().Add(-1 * time.Hour)
+	deleted := 0
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		name := e.Name()
+		if !strings.HasSuffix(strings.ToLower(name), ".png") {
+			continue
+		}
+		if _, ok := referenced[name]; ok {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil || info.ModTime().After(cutoff) {
+			continue
+		}
+		if err := os.Remove(filepath.Join(dir, name)); err == nil {
+			deleted++
+		}
 	}
 	return deleted, nil
 }

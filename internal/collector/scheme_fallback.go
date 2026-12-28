@@ -2,7 +2,6 @@ package collector
 
 import (
 	"context"
-	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -59,69 +58,6 @@ func cleanRedirectTarget(raw string) string {
 	return u
 }
 
-// requestURL fetches a resolved absolute URL. When pinIPs are given (or ctx already carries a
-// pin) requests dial those IPs directly; otherwise resolve the URL's hostname via DoH-aware
-// ResolveRealIPs so cross-host SSO jumps (e.g. zsxt -> sso-1) never dial OS sinkholes.
-func (c *Collector) requestURL(ctx context.Context, fullURL string, timeout time.Duration, bodyLimit int64) (*http.Response, string, int64, bool) {
-	return c.requestURLEx(ctx, fullURL, timeout, bodyLimit, true)
-}
-
-func (c *Collector) requestURLEx(ctx context.Context, fullURL string, timeout time.Duration, bodyLimit int64, follow bool) (*http.Response, string, int64, bool) {
-	u, err := url.Parse(fullURL)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return nil, "", 0, false
-	}
-	rctx := ctx
-	if _, hasPin := pinFromContext(ctx); !hasPin {
-		if net.ParseIP(u.Hostname()) == nil {
-			ripCtx, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
-			ips := ResolveRealIPs(ripCtx, strings.ToLower(u.Hostname()))
-			cancel()
-			rctx = withDialPin(ctx, u.Scheme, ips)
-		}
-	}
-
-	// Acquire per-IP governor slot BEFORE starting the HTTP timeout budget so queueing
-	// behind other vhosts on the same gateway never eats into request timeout.
-	release := func() {}
-	if pin, ok := pinFromContext(rctx); ok && len(pin.ips) > 0 {
-		release = acquireIPSlot(ctx, pin.ips[0])
-	}
-	defer release()
-	if ctx.Err() != nil {
-		return nil, "", 0, false
-	}
-
-	reqCtx, cancel := context.WithTimeout(rctx, timeout)
-	defer cancel()
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, fullURL, nil)
-	if err != nil {
-		return nil, "", 0, false
-	}
-	setBrowserHeaders(req, false)
-	req.Header.Set("Connection", "close")
-	req.Host = u.Host
-
-	client := c.httpClient
-	if !follow {
-		client = &http.Client{
-			Transport: c.httpClient.Transport,
-			Timeout:   c.httpClient.Timeout,
-			CheckRedirect: func(req *http.Request, via []*http.Request) error {
-				return http.ErrUseLastResponse
-			},
-		}
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, "", 0, false
-	}
-	defer resp.Body.Close()
-	b, _ := io.ReadAll(io.LimitReader(resp.Body, bodyLimit))
-	bodyStr := decodeHTMLToUTF8(resp.Header.Get("Content-Type"), b)
-	return resp, bodyStr, int64(len(b)), true
-}
-
 func resetAssetForProbe(base *model.Asset) model.Asset {
 	tmp := *base
 	tmp.Online = false
@@ -157,33 +93,6 @@ func removeTagWords(tags string, drop ...string) string {
 		}
 	}
 	return strings.Join(keep, ",")
-}
-
-// isWeakHTTPResponse reports whether a response is a gateway default, proxy bounce,
-// generic error, or empty/soft-404 page rather than a real application landing page.
-func isWeakHTTPResponse(a *model.Asset) bool {
-	if a == nil || !a.Online || a.StatusCode == 0 {
-		return true
-	}
-	st := evaluateServiceStateBase(a, 0, false)
-	switch st {
-	case model.ServiceStateProxyDefault, model.ServiceStateUnconfigured, model.ServiceStateSoft404, model.ServiceStateError:
-		return true
-	}
-	if a.StatusCode == 403 && a.Title == "403 Forbidden" && a.ContentLength < 1000 {
-		return true
-	}
-	return false
-}
-
-func isBadLandingState(st string) bool {
-	switch st {
-	case model.ServiceStateProxyDefault, model.ServiceStateUnconfigured, model.ServiceStateSoft404,
-		model.ServiceStateBlock, model.ServiceStateError, model.ServiceStateIntranetPublished,
-		model.ServiceStateOffline, model.ServiceStateWildcard:
-		return true
-	}
-	return false
 }
 
 // schemeResponseScore ranks candidate scheme responses so we prefer real business apps
@@ -549,32 +458,6 @@ func (c *Collector) resolveURLVariant(ctx context.Context, base *model.Asset, ho
 		out.ServiceState = evaluateServiceStateBase(&out, 0, false)
 	}
 	return out, outBody
-}
-
-func (c *Collector) followOneHop(sctx context.Context, target string, timeout time.Duration, bodyLimit int64) (model.Asset, string, string, bool) {
-	u, err := url.Parse(target)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return model.Asset{}, "", "", false
-	}
-	// Bound manual hop time so slow redirects never stall scheme comparison.
-	hctx, cancel := context.WithTimeout(sctx, minDur(timeout, 4*time.Second))
-	defer cancel()
-	// Pin target host to its DoH-resolved IPs (same IP when same hostname, else fresh resolution).
-	rctx := hctx
-	if net.ParseIP(u.Hostname()) == nil {
-		ripCtx, cancelR := context.WithTimeout(hctx, 2*time.Second)
-		ips := ResolveRealIPs(ripCtx, strings.ToLower(u.Hostname()))
-		cancelR()
-		rctx = withDialPin(hctx, u.Scheme, ips)
-	}
-	r2, b2, l2, ok := c.requestURLEx(rctx, target, minDur(timeout, 4*time.Second), bodyLimit, false)
-	if !ok || r2 == nil {
-		return model.Asset{}, "", u.Scheme, false
-	}
-	tmp2 := model.Asset{Host: u.Hostname(), TargetID: 0}
-	fillCoreHTTPAsset(&tmp2, r2, b2, l2)
-	tmp2.Scheme = u.Scheme
-	return tmp2, b2, u.Scheme, true
 }
 
 func isProtocolMismatchErr(msg string) bool {

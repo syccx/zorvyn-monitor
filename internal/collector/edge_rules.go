@@ -574,16 +574,6 @@ func isFrontendOrNoiseTech(l string) bool {
 	return strings.HasPrefix(l, "data-")
 }
 
-func isSpecificAppTech(lowTech string) bool {
-	kws := []string{"wordpress", "thinkphp", "spring-boot", "shiro", "laravel", "若依", "ruoyi", "jeecg", "discuz", "drupal", "joomla", "express", "tomcat", "asp.net", "django", "flask", "laravel", "zend"}
-	for _, k := range kws {
-		if strings.Contains(lowTech, k) {
-			return true
-		}
-	}
-	return false
-}
-
 func removeTechLabel(tech, label string) string {
 	lb := strings.ToLower(label)
 	var kept []string
@@ -594,24 +584,6 @@ func removeTechLabel(tech, label string) string {
 		}
 	}
 	return strings.Join(kept, ", ")
-}
-
-func isBareFrameworkOnly(lowTech string) bool {
-	frameworks := []string{"spring-boot", "express", "sails", "thinkphp", "shiro", "laravel"}
-	specific := false
-	hasFW := false
-	for _, fw := range frameworks {
-		if strings.Contains(lowTech, fw) {
-			hasFW = true
-		}
-	}
-	for _, tk := range splitTechTokens(lowTech) {
-		l := strings.ToLower(tk)
-		if !genericInfraTech[l] && !strings.Contains(strings.Join(frameworks, ","), l) {
-			specific = true
-		}
-	}
-	return hasFW && !specific
 }
 
 func isPublicityTitle(t string) bool {

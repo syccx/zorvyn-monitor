@@ -283,12 +283,6 @@ func (m *Manager) Catalog(cfg Config) []CatalogItem {
 	return out
 }
 
-// DiscoverAll is the legacy-compatible wrapper returning merged in-scope hosts and plugin stats.
-func (m *Manager) DiscoverAll(ctx context.Context, rootDomain string, cfg Config) ([]string, []PluginResult) {
-	dr := m.DiscoverDetailed(ctx, rootDomain, cfg)
-	return dr.Hosts, dr.Results
-}
-
 // DiscoverDetailed runs all enabled plugins concurrently with per-plugin timeouts.
 // Crucial rules:
 //   - Partial results are NEVER discarded on timeout/error: any hosts returned alongside err are merged.

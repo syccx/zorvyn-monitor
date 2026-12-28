@@ -141,3 +141,68 @@ func TestDailyDigestDatePersistedAcrossRestart(t *testing.T) {
 		t.Fatalf("last_daily_digest_date not persisted to settings: got %q, want %q", got, today)
 	}
 }
+
+func TestCancelTargetAndSaveScanBatchDeletedTarget(t *testing.T) {
+	st, err := store.New(filepath.Join(t.TempDir(), "cancel.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	sched := New(st, collector.New(2))
+	// Fill scan semaphore so a new target scan stays queued waiting for a slot.
+	for i := 0; i < cap(sched.scanSem); i++ {
+		sched.scanSem <- struct{}{}
+	}
+	defer func() {
+		for i := 0; i < cap(sched.scanSem); i++ {
+			<-sched.scanSem
+		}
+	}()
+
+	target := &model.Target{Name: "queued", RootDomain: "queued.edu.cn", Enabled: true}
+	if err := st.CreateTarget(target); err != nil {
+		t.Fatal(err)
+	}
+
+	errCh := make(chan error, 1)
+	sched.mu.Lock()
+	sched.running[target.ID] = true
+	sched.mu.Unlock()
+	go func() {
+		errCh <- sched.runTargetReserved(context.Background(), target.ID)
+	}()
+
+	// Wait until queued cancel func is registered.
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		sched.mu.Lock()
+		_, hasCancel := sched.cancels[target.ID]
+		sched.mu.Unlock()
+		if hasCancel {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	sched.CancelTarget(target.ID)
+
+	select {
+	case err := <-errCh:
+		if err != context.Canceled {
+			t.Fatalf("CancelTarget on queued scan returned %v, want context.Canceled", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("queued scan did not exit after CancelTarget")
+	}
+
+	// SaveScanBatch must refuse to write orphaned rows for a deleted target.
+	if err := st.DeleteTarget(target.ID); err != nil {
+		t.Fatal(err)
+	}
+	err = st.SaveScanBatch(target.ID, []model.Asset{
+		{TargetID: target.ID, Host: "ghost.queued.edu.cn", Online: true, StatusCode: 200},
+	}, nil, time.Now())
+	if err != store.ErrTargetNotFound {
+		t.Fatalf("SaveScanBatch for deleted target = %v, want ErrTargetNotFound", err)
+	}
+}

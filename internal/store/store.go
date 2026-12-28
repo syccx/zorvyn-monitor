@@ -2,6 +2,7 @@ package store
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -10,9 +11,14 @@ import (
 	"zorvyn-monitor/internal/model"
 )
 
+// ErrTargetNotFound is returned when attempting to persist a scan batch for a target
+// that has already been deleted.
+var ErrTargetNotFound = errors.New("target not found")
+
 type Store struct {
-	db  *sql.DB // read pool (WAL readers do not block on a writer)
-	wdb *sql.DB // single-connection writer pool (all Exec/Begin go here)
+	db      *sql.DB // read pool (WAL readers do not block on a writer)
+	wdb     *sql.DB // single-connection writer pool (all Exec/Begin go here)
+	hasFTS5 bool
 }
 
 func New(dbPath string) (*Store, error) {
@@ -187,14 +193,45 @@ func (s *Store) GlobalSearchAssets(q string, limit int) ([]model.Asset, error) {
 	if limit <= 0 || limit > 100 {
 		limit = 30
 	}
+	q = strings.TrimSpace(q)
+	if q == "" {
+		return []model.Asset{}, nil
+	}
+	prefixLike := escapeLike(q) + "%"
+
+	if s.hasFTS5 && len([]rune(q)) >= 3 {
+		ftsQuery := `"` + strings.ReplaceAll(q, `"`, `""`) + `"`
+		rows, err := s.db.Query(`
+			SELECT `+assetColumns+`
+			FROM assets
+			WHERE id IN (SELECT rowid FROM assets_fts WHERE assets_fts MATCH ?)
+			ORDER BY CASE WHEN host = ? THEN 0 WHEN host LIKE ? ESCAPE '\' THEN 1 ELSE 2 END, online DESC, starred DESC, host ASC
+			LIMIT ?
+		`, ftsQuery, q, prefixLike, limit)
+		if err == nil {
+			defer rows.Close()
+			var list []model.Asset
+			for rows.Next() {
+				a, scanErr := scanAssetRow(rows)
+				if scanErr != nil {
+					return nil, scanErr
+				}
+				list = append(list, a)
+			}
+			if rows.Err() == nil {
+				return list, nil
+			}
+		}
+	}
+
 	like := "%" + escapeLike(q) + "%"
 	rows, err := s.db.Query(`
 		SELECT `+assetColumns+`
 		FROM assets
 		WHERE host LIKE ? ESCAPE '\' OR title LIKE ? ESCAPE '\' OR ips LIKE ? ESCAPE '\' OR notes LIKE ? ESCAPE '\'
-		ORDER BY CASE WHEN host = ? THEN 0 WHEN host LIKE ? THEN 1 ELSE 2 END, online DESC, starred DESC, host ASC
+		ORDER BY CASE WHEN host = ? THEN 0 WHEN host LIKE ? ESCAPE '\' THEN 1 ELSE 2 END, online DESC, starred DESC, host ASC
 		LIMIT ?
-	`, like, like, like, like, q, q+"%", limit)
+	`, like, like, like, like, q, prefixLike, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -297,6 +334,14 @@ func (s *Store) SaveScanBatch(targetID int64, assets []model.Asset, events []mod
 		return err
 	}
 	defer tx.Rollback()
+
+	var targetExists int
+	if err := tx.QueryRow(`SELECT 1 FROM targets WHERE id = ?`, targetID).Scan(&targetExists); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrTargetNotFound
+		}
+		return err
+	}
 
 	manualMap := make(map[string][2]string)
 	srcMap := make(map[string]string)

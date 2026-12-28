@@ -95,6 +95,10 @@ createApp({
     const batchTestDraft = ref('tested_safe');
     const batchWorking = ref(false);
     const selectedAssetPreset = ref('');
+    const briefingModalOpen = ref(false);
+    const briefingLoading = ref(false);
+    const briefingData = ref(null);
+    const briefingError = ref('');
 
     const capturingShot = computed(() => capturingAssetIds.value.length > 0);
     const reclassifying = ref(false);
@@ -1457,6 +1461,57 @@ createApp({
       }
     }
 
+    async function batchSetTestStatus(status) {
+      batchTestDraft.value = status;
+      await applyBatchTestStatus();
+    }
+
+    async function batchAddNotes() {
+      const list = getSelectedAssets();
+      if (!list.length || batchWorking.value) return;
+      const text = prompt(`为选中的 ${list.length} 条资产批量设置备注（将覆盖原有备注，留空取消）：`, '');
+      if (text === null) return;
+      const note = text.trim();
+      if (!note) return;
+      batchWorking.value = true;
+      try {
+        const { ok, total } = await runBatch(list, async (a) => {
+          await apiJSON(`/api/assets/${a.id}/notes`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ notes: note }),
+          });
+          a.notes = note;
+          syncAssetInList({ ...a, notes: note });
+        });
+        selectedAssetIds.value = [];
+        showToast(`批量备注完成：${ok}/${total} 条已保存`, ok < total);
+      } finally {
+        batchWorking.value = false;
+      }
+    }
+
+    async function openTargetBriefing(t) {
+      if (!t || !t.id) return;
+      briefingModalOpen.value = true;
+      briefingLoading.value = true;
+      briefingError.value = '';
+      briefingData.value = { target_name: t.name, root_domain: t.root_domain, window: '近 7 天', content: '' };
+      try {
+        const res = await apiJSON(`/api/targets/${t.id}/briefing`, { method: 'POST' });
+        briefingData.value = res;
+      } catch (e) {
+        briefingError.value = e.message || '生成简报失败';
+      } finally {
+        briefingLoading.value = false;
+      }
+    }
+
+    function copyBriefing() {
+      if (!briefingData.value || !briefingData.value.content) return;
+      copyText(briefingData.value.content, '简报已复制到剪贴板');
+    }
+
     async function batchSetStar(starred) {
       const list = getSelectedAssets().filter(a => !!a.starred !== starred);
       if (!list.length) return showToast(starred ? '选中项均已是星标' : '选中项均无星标');
@@ -2395,7 +2450,8 @@ ${recentEvs.length ? recentEvs.map(ev => `<tr><td class="mono">${esc(formatShort
       selectedAssetPreset, applyAssetPreset, assetSortBy, assetSortDesc, toggleSort, sortIndicator, isCertUrgent, isSelected,
       selectedAssetIds, batchTestDraft, batchWorking, lastFocusedAssetId, toggleRowSelect, onAssetRowClick, onEdgeRowClick,
       isPageAllSelected, isEdgePageAllSelected, selectPageAssets, selectEdgePage, selectAllFiltered,
-      applyBatchTestStatus, batchSetStar, batchSetIgnore, exportSelectedCSV,
+      applyBatchTestStatus, batchSetTestStatus, batchAddNotes, batchSetStar, batchSetIgnore, exportSelectedCSV,
+      briefingModalOpen, briefingLoading, briefingData, briefingError, openTargetBriefing, copyBriefing,
       ipGroups, techGroups, groupSearch, groupPage, groupTotalPages, activeGroups, pagedGroups, groupExpandLimit,
       toggleGroupExpand, filterByGroup, openAssetByHost,
       edgeAssets, edgeCatFilter, edgeSearch, edgeTestFilter, edgeStateFilter, edgePage, edgeView, edgeOnlineOnly, edgeHideIgnored,

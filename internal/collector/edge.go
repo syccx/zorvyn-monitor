@@ -382,18 +382,6 @@ var genericInfraTech = map[string]bool{
 	"401 登陆认证": true, "ngnix": true, "通用后台": true,
 }
 
-func isSpecificClusterTech(t string) bool {
-	l := strings.ToLower(strings.TrimSpace(t))
-	if l == "" || genericInfraTech[l] {
-		return false
-	}
-
-	if l == "java" || l == "tomcat" || l == "spring-boot" {
-		return false
-	}
-	return true
-}
-
 var (
 	deviceKwsTitle = []string{"海康", "大华", "视频监控", "摄像头", "安防平台", "综合安防", "视频监控平台", "NVR", "录像机", "打印机", "复印机", "路由器", "交换机", "防火墙", "上网行为", "锐捷", "天融信", "启明星辰", "绿盟", "网御", "山石网科", "堡垒机专用", "IPMI", "智能PDU", "机房动力环境", "动环监控"}
 	deviceTokens   = []string{"nvr", "nas", "camera", "cam", "printer", "router", "switch", "ipmi", "pdu", "cctv", "ivms", "dvr", "hik", "dahua"}

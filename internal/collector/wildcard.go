@@ -451,44 +451,6 @@ func (w *WildcardSet) ensureHTTPBaseline(ctx context.Context, c *Collector, zone
 	return out
 }
 
-// candidateZonesForIPs returns zones whose wildcard DNS IP set intersects ips,
-// ordered from most specific (longest suffix) to broadest.
-func (w *WildcardSet) candidateZonesForIPs(host string, ips []string) []string {
-	if w == nil || len(ips) == 0 {
-		return nil
-	}
-	var out []string
-	for _, zone := range w.AncestorZones(host) {
-		set := w.ZoneIPs(zone)
-		if len(set) == 0 {
-			continue
-		}
-		hit := false
-		for _, ip := range ips {
-			ip = strings.TrimSpace(ip)
-			if set[ip] {
-				hit = true
-				break
-			}
-		}
-		// Also: if the zone has an HTTP baseline whose Host-routing we check, and host is directly
-		// under zone while zone is a wildcard pool, check via any overlap or root zone with pool size >= 4.
-		if hit {
-			out = append(out, zone)
-		}
-	}
-	// Round-robin wildcard pools return only 1 random IP per query, which may not be in our
-	// 3-probe sample. If root (or a nested zone) is a known DNS wildcard zone and host's IPs are
-	// NOT confirmed non-wildcard, we still test HTTP baseline match for hosts directly under it.
-	// We collect all DNS wildcard ancestor zones and let HTTP baseline decide definitively.
-	var all []string
-	for i := len(out) - 1; i >= 0; i-- {
-		all = append(all, out[i])
-	}
-	_ = all
-	return out
-}
-
 // MatchZoneHTTP applies HTTP-aware wildcard filtering to a probed bare-host asset.
 // Returns the zone name when host should be treated as a wildcard placeholder
 // (caller sets a.WildcardZone so store mutes existing rows and skips inserting new ones).

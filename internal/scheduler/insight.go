@@ -77,6 +77,68 @@ func (s *Scheduler) pushSchoolInsight(ctx context.Context, cfg plugin.Config, ta
 	return true, nil
 }
 
+// TargetBriefing is an on-demand per-school/target inspection summary.
+type TargetBriefing struct {
+	TargetID    int64  `json:"target_id"`
+	TargetName  string `json:"target_name"`
+	RootDomain  string `json:"root_domain"`
+	Window      string `json:"window"`
+	EventCount  int    `json:"event_count"`
+	AIUsed      bool   `json:"ai_used"`
+	Content     string `json:"content"`
+	GeneratedAt string `json:"generated_at"`
+}
+
+// GenerateTargetBriefing summarizes the last 7 days of activity for a single target,
+// using the configured AI endpoint when available and falling back to rule aggregation.
+func (s *Scheduler) GenerateTargetBriefing(parent context.Context, targetID int64) (*TargetBriefing, error) {
+	target, err := s.store.GetTarget(targetID)
+	if err != nil {
+		return nil, store.ErrTargetNotFound
+	}
+	since := time.Now().AddDate(0, 0, -7)
+	events, err := s.store.ListEventsSince(targetID, since, 500)
+	if err != nil {
+		return nil, err
+	}
+	summaries, err := s.store.GetTargetSummaries()
+	if err != nil {
+		log.Printf("[briefing] target summaries error: %v", err)
+	}
+	cfg := s.store.GetPluginConfig()
+	windowLabel := "近 7 天"
+	report := ai.BuildReport(*target, targetStatsOf(summaries, targetID), events, windowLabel)
+
+	ctx, cancel := context.WithTimeout(parent, 45*time.Second)
+	defer cancel()
+
+	var content string
+	aiUsed := false
+	aiCfg := aiConfigFromPlugin(cfg)
+	if cfg.AIEnabled && aiCfg.Enabled() {
+		client := ai.New(aiCfg)
+		if text, err := ai.Summarize(ctx, client, report, cfg.AIExtraPrompt); err == nil && strings.TrimSpace(text) != "" {
+			content = text
+			aiUsed = true
+		} else if err != nil {
+			log.Printf("[briefing] AI 简报失败（%s），改用规则化汇总: %v", report.School, err)
+		}
+	}
+	if content == "" {
+		content = ai.RenderFallback(report)
+	}
+	return &TargetBriefing{
+		TargetID:    target.ID,
+		TargetName:  target.Name,
+		RootDomain:  target.RootDomain,
+		Window:      windowLabel,
+		EventCount:  len(events),
+		AIUsed:      aiUsed,
+		Content:     content,
+		GeneratedAt: time.Now().Format("2006-01-02 15:04:05"),
+	}, nil
+}
+
 // pushScanInsight is called after a scan finished: it summarizes what changed
 // for that school and pushes it as a single humanized message.
 func (s *Scheduler) pushScanInsight(parent context.Context, targetID int64, events []model.AssetEvent, cfg plugin.Config) {

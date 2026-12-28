@@ -105,6 +105,19 @@ func (s *Server) handleCreateTarget(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
+	// Auto-persist newly verified EDU school domain into custom_schools so future lookups reuse it.
+	if (t.Category == "edu" || strings.HasSuffix(t.RootDomain, ".edu.cn")) && t.Name != "" && !strings.EqualFold(t.Name, t.RootDomain) {
+		entry := edu.SchoolEntry{
+			Name:    t.Name,
+			EduType: t.EduType,
+			Domain:  t.RootDomain,
+			Vulns:   t.EduVulns,
+			Custom:  true,
+		}
+		if err := s.store.SaveCustomSchools([]edu.SchoolEntry{entry}); err == nil {
+			edu.AddCustomSchools([]edu.SchoolEntry{entry})
+		}
+	}
 	hasSecret := strings.TrimSpace(t.WebhookSecret) != ""
 	t.WebhookSecret = ""
 	writeJSON(w, 201, struct {
@@ -166,6 +179,7 @@ func (s *Server) handleDeleteTarget(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "invalid id")
 		return
 	}
+	s.scheduler.CancelTarget(id)
 	if err := s.store.DeleteTarget(id); err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -179,6 +193,7 @@ func (s *Server) handleResetBaseline(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "invalid id")
 		return
 	}
+	s.scheduler.CancelTarget(id)
 	deleted, err := s.store.ResetTargetBaseline(id)
 	if err != nil {
 		writeErr(w, 500, err.Error())
@@ -216,6 +231,24 @@ func (s *Server) handleTriggerScan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 202, map[string]string{"status": "scan started"})
+}
+
+func (s *Server) handleTargetBriefing(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeErr(w, 400, "invalid id")
+		return
+	}
+	briefing, err := s.scheduler.GenerateTargetBriefing(r.Context(), id)
+	if err != nil {
+		if errors.Is(err, store.ErrTargetNotFound) {
+			writeErr(w, 404, "目标不存在")
+			return
+		}
+		writeErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, 200, briefing)
 }
 
 func (s *Server) handleRecentScans(w http.ResponseWriter, r *http.Request) {

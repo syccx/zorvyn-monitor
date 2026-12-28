@@ -362,3 +362,59 @@ func TestConcurrentReadsDuringWritesOnFileDB(t *testing.T) {
 		t.Errorf("concurrent reader error: %v", err)
 	}
 }
+
+func TestGlobalSearchFTS5AndShortQuery(t *testing.T) {
+	st, err := New(filepath.Join(t.TempDir(), "fts.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	target := &model.Target{Name: "测试高校", RootDomain: "ftstest.edu.cn", Enabled: true}
+	if err := st.CreateTarget(target); err != nil {
+		t.Fatal(err)
+	}
+	assets := []model.Asset{
+		{TargetID: target.ID, Host: "jwxt.ftstest.edu.cn", Title: "教务管理系统", IPs: "203.0.113.55", Online: true, StatusCode: 200},
+		{TargetID: target.ID, Host: "oa.ftstest.edu.cn", Title: "协同办公平台", IPs: "203.0.113.56", Online: true, StatusCode: 200},
+		{TargetID: target.ID, Host: "pct_test.ftstest.edu.cn", Title: "100%测试站点", IPs: "203.0.113.57", Online: true, StatusCode: 200},
+	}
+	if err := st.SaveScanBatch(target.ID, assets, nil, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	list, err := st.GetAssetsByTarget(target.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var oaID int64
+	for _, a := range list {
+		if a.Host == "oa.ftstest.edu.cn" {
+			oaID = a.ID
+		}
+	}
+	if err := st.UpdateAssetNotes(oaID, "已复测无弱口令"); err != nil {
+		t.Fatal(err)
+	}
+
+	// >=3 char queries (uses FTS5 trigram when supported).
+	resHost, err := st.GlobalSearchAssets("jwxt.fts", 10)
+	if err != nil || len(resHost) != 1 || resHost[0].Host != "jwxt.ftstest.edu.cn" {
+		t.Fatalf("host search = %+v, err=%v", resHost, err)
+	}
+	resNotes, err := st.GlobalSearchAssets("无弱口令", 10)
+	if err != nil || len(resNotes) != 1 || resNotes[0].Host != "oa.ftstest.edu.cn" {
+		t.Fatalf("notes search = %+v, err=%v", resNotes, err)
+	}
+
+	// <3 char query falls back to escaped LIKE.
+	resShort, err := st.GlobalSearchAssets("oa", 10)
+	if err != nil || len(resShort) != 1 || resShort[0].Host != "oa.ftstest.edu.cn" {
+		t.Fatalf("short query search = %+v, err=%v", resShort, err)
+	}
+
+	// Special LIKE wildcard characters should match literally, not match everything.
+	resPct, err := st.GlobalSearchAssets("%", 10)
+	if err != nil || len(resPct) != 1 || resPct[0].Host != "pct_test.ftstest.edu.cn" {
+		t.Fatalf("percent literal search = %+v, err=%v", resPct, err)
+	}
+}

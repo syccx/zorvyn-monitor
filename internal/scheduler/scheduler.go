@@ -27,17 +27,22 @@ type ScanProgress struct {
 // ErrScanAlreadyRunning is returned by TriggerScan when the target is already being scanned.
 var ErrScanAlreadyRunning = errors.New("该目标正在巡检中，请勿重复触发")
 
+const maxConcurrentScans = 3
+
 type Scheduler struct {
-	store          *store.Store
-	collector      *collector.Collector
-	mu             sync.Mutex
-	running        map[int64]bool
-	progress       map[int64]ScanProgress
-	lastScans      []model.ScanSummary
-	lastDigestDate string
-	rootCtx        context.Context
-	stopping       bool
-	wg             sync.WaitGroup
+	store             *store.Store
+	collector         *collector.Collector
+	mu                sync.Mutex
+	running           map[int64]bool
+	cancels           map[int64]context.CancelFunc
+	progress          map[int64]ScanProgress
+	scanSem           chan struct{}
+	lastScans         []model.ScanSummary
+	lastDigestDate    string
+	lastRetentionDate string
+	rootCtx           context.Context
+	stopping          bool
+	wg                sync.WaitGroup
 	// flapRounds counts consecutive rounds in which a previously healthy business asset
 	// returned a gateway-noise state (proxy_default / unconfigured / soft_404). Key is
 	// targetID + "|" + host; bounded in memory, used only to debounce transient flaps.
@@ -49,8 +54,20 @@ func New(st *store.Store, col *collector.Collector) *Scheduler {
 		store:      st,
 		collector:  col,
 		running:    make(map[int64]bool),
+		cancels:    make(map[int64]context.CancelFunc),
 		progress:   make(map[int64]ScanProgress),
+		scanSem:    make(chan struct{}, maxConcurrentScans),
 		flapRounds: make(map[string]int),
+	}
+}
+
+// CancelTarget cancels any active or queued scan for targetID.
+func (s *Scheduler) CancelTarget(targetID int64) {
+	s.mu.Lock()
+	cancel := s.cancels[targetID]
+	s.mu.Unlock()
+	if cancel != nil {
+		cancel()
 	}
 }
 
@@ -151,6 +168,7 @@ func (s *Scheduler) TriggerScan(targetID int64) error {
 
 func (s *Scheduler) checkDueTargets(ctx context.Context) {
 	s.checkDailyDigest(ctx)
+	s.checkDailyRetention(ctx)
 	targets, err := s.store.ListTargets()
 	if err != nil {
 		log.Printf("[scheduler] list targets error: %v", err)
@@ -195,15 +213,37 @@ func (s *Scheduler) RunTarget(ctx context.Context, targetID int64) error {
 }
 
 // runTargetReserved executes a scan for a target whose running[targetID] slot is already true.
-// It always clears the running/progress entries on return.
-func (s *Scheduler) runTargetReserved(ctx context.Context, targetID int64) error {
+// It always clears the running/progress/cancels entries on return.
+func (s *Scheduler) runTargetReserved(parentCtx context.Context, targetID int64) error {
+	ctx, cancel := context.WithCancel(parentCtx)
+	s.mu.Lock()
+	s.cancels[targetID] = cancel
+	s.mu.Unlock()
+
 	scanStarted := time.Now()
 	defer func() {
+		cancel()
 		s.mu.Lock()
+		delete(s.cancels, targetID)
 		delete(s.running, targetID)
 		delete(s.progress, targetID)
 		s.mu.Unlock()
 	}()
+
+	// Global concurrency queue: limit simultaneous scans to avoid exhausting sockets/CPU.
+	if s.scanSem != nil {
+		select {
+		case s.scanSem <- struct{}{}:
+		default:
+			s.setProgress(targetID, 5, "排队等待并发巡检槽位...")
+			select {
+			case s.scanSem <- struct{}{}:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		defer func() { <-s.scanSem }()
+	}
 
 	s.setProgress(targetID, 15, "Stage 1/4: 被动源与历史采集中...")
 
@@ -925,6 +965,48 @@ func (s *Scheduler) checkDailyDigest(ctx context.Context) {
 			log.Printf("[digest] send error: %v", err)
 		} else {
 			_ = s.store.SetSetting("last_daily_digest_date", today)
+		}
+	}()
+}
+
+// checkDailyRetention runs once per calendar day to prune expired timeline events
+// (older than 90 days) and orphaned screenshot PNGs (unreferenced and >1h old).
+func (s *Scheduler) checkDailyRetention(ctx context.Context) {
+	today := time.Now().Format("2006-01-02")
+	s.mu.Lock()
+	if s.lastRetentionDate == "" {
+		s.lastRetentionDate = s.store.GetSetting("last_retention_date")
+	}
+	if s.lastRetentionDate == today {
+		s.mu.Unlock()
+		return
+	}
+	s.lastRetentionDate = today
+	s.mu.Unlock()
+
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		if ctx.Err() != nil {
+			return
+		}
+		evDel, evErr := s.store.CleanupOldEvents(90)
+		if evErr != nil {
+			log.Printf("[retention] cleanup old events failed: %v", evErr)
+		}
+		ssDel, ssErr := s.store.CleanupOrphanScreenshots("screenshots")
+		if ssErr != nil {
+			log.Printf("[retention] cleanup orphan screenshots failed: %v", ssErr)
+		}
+		if evErr == nil && ssErr == nil {
+			_ = s.store.SetSetting("last_retention_date", today)
+			if evDel > 0 || ssDel > 0 {
+				log.Printf("[retention] 自动清理完成：过期事件 %d 条、孤立快照 %d 张", evDel, ssDel)
+			}
+		} else {
+			s.mu.Lock()
+			s.lastRetentionDate = ""
+			s.mu.Unlock()
 		}
 	}()
 }

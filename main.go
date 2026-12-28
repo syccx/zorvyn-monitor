@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -227,16 +228,115 @@ func isNonLoopbackListen(addr string) bool {
 	return true
 }
 
+const (
+	authFailMax       = 10
+	authFailWindow    = 10 * time.Minute
+	authLockDuration  = 5 * time.Minute
+	authLimiterMaxIPs = 4096
+)
+
+type authFailRecord struct {
+	fails       int
+	windowStart time.Time
+	lockedUntil time.Time
+}
+
+type authRateLimiter struct {
+	mu      sync.Mutex
+	entries map[string]*authFailRecord
+	now     func() time.Time
+}
+
+func newAuthRateLimiter() *authRateLimiter {
+	return &authRateLimiter{
+		entries: make(map[string]*authFailRecord),
+		now:     time.Now,
+	}
+}
+
+func (l *authRateLimiter) isBlocked(ip string) (bool, time.Duration) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	rec, ok := l.entries[ip]
+	if !ok {
+		return false, 0
+	}
+	now := l.now()
+	if !rec.lockedUntil.IsZero() && now.Before(rec.lockedUntil) {
+		return true, rec.lockedUntil.Sub(now)
+	}
+	return false, 0
+}
+
+func (l *authRateLimiter) recordFail(ip string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	now := l.now()
+	if len(l.entries) > authLimiterMaxIPs {
+		for k, v := range l.entries {
+			if (v.lockedUntil.IsZero() || !now.Before(v.lockedUntil)) && now.Sub(v.windowStart) > authFailWindow {
+				delete(l.entries, k)
+			}
+		}
+		if len(l.entries) > authLimiterMaxIPs {
+			l.entries = make(map[string]*authFailRecord)
+		}
+	}
+	rec, ok := l.entries[ip]
+	if !ok || now.Sub(rec.windowStart) > authFailWindow {
+		l.entries[ip] = &authFailRecord{fails: 1, windowStart: now}
+		return false
+	}
+	rec.fails++
+	if rec.fails >= authFailMax {
+		rec.lockedUntil = now.Add(authLockDuration)
+		rec.fails = 0
+		rec.windowStart = now
+		return true
+	}
+	return false
+}
+
+func (l *authRateLimiter) reset(ip string) {
+	l.mu.Lock()
+	delete(l.entries, ip)
+	l.mu.Unlock()
+}
+
+func clientIPFromRemoteAddr(remoteAddr string) string {
+	host, _, err := net.SplitHostPort(remoteAddr)
+	if err == nil && host != "" {
+		return host
+	}
+	return strings.TrimSpace(remoteAddr)
+}
+
 func basicAuthMiddleware(password string, next http.Handler) http.Handler {
+	return basicAuthMiddlewareWithLimiter(password, newAuthRateLimiter(), next)
+}
+
+func basicAuthMiddlewareWithLimiter(password string, limiter *authRateLimiter, next http.Handler) http.Handler {
 	want := sha256.Sum256([]byte(password))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ip := clientIPFromRemoteAddr(r.RemoteAddr)
+		if blocked, _ := limiter.isBlocked(ip); blocked {
+			w.Header().Set("Retry-After", "300")
+			http.Error(w, "Too Many Requests: temporarily locked due to repeated authentication failures", http.StatusTooManyRequests)
+			return
+		}
 		_, pass, ok := r.BasicAuth()
 		got := sha256.Sum256([]byte(pass))
 		if !ok || subtle.ConstantTimeCompare(got[:], want[:]) != 1 {
+			if limiter.recordFail(ip) {
+				w.Header().Set("Retry-After", "300")
+				http.Error(w, "Too Many Requests: temporarily locked due to repeated authentication failures", http.StatusTooManyRequests)
+				return
+			}
 			w.Header().Set("WWW-Authenticate", `Basic realm="Zorvyn Monitor"`)
 			http.Error(w, "Unauthorized", http.StatusUnauthorized)
 			return
 		}
+		limiter.reset(ip)
 		next.ServeHTTP(w, r)
 	})
 }

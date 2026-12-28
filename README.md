@@ -110,9 +110,20 @@ go build -o zorvyn-monitor .
 | `-password` | `""` | 可选 Web Basic Auth 访问密码（也支持环境变量 `ZORVYN_PASSWORD`，优先推荐环境变量避免进程列表泄露；局域网/公网暴露时强烈建议开启） |
 
 ### 新增核心功能与接口说明
-- **全局跨目标搜索**：顶部常驻搜索框（快捷键 `Ctrl + K`），调用 `GET /api/search?q=<keyword>` 跨全部授权目标检索域名 / IP / 标题 / 备注并返回 Top 30。
-- **测试状态标记与列表外显**：通过 `POST /api/assets/{id}/test-status`（支持 `tested_safe` / `tested_vuln` / `retest`）标记并外显彩色徽章与备注摘要，配合台账/边缘筛选栏一键过滤未测试资产。
+- **全局跨目标搜索（FTS5 Trigram 加速）**：顶部常驻搜索框（快捷键 `Ctrl + K`），调用 `GET /api/search?q=<keyword>` 跨全部授权目标检索域名 / IP / 标题 / 备注并返回 Top 30。长度 ≥3 字符自动走 SQLite FTS5 `trigram` 倒排索引，短词或不支持 FTS5 的构建自动回退到转义 `LIKE` 检索。
+- **测试状态标记、批量操作与列表外显**：通过 `POST /api/assets/{id}/test-status`（支持 `tested_safe` / `tested_vuln` / `retest`）标记并外显彩色徽章与备注摘要；**多维资产台账**与**边缘资产区分**的多选工具栏均提供一键「✓ 批量无漏洞」「↻ 批量待复测」「📝 批量备注」按钮。
+- **单校按需巡检简报**：监控总览与 EDU 卡片新增「简报」按钮，调用 `POST /api/targets/{id}/briefing` 汇总近 7 天资产变动（优先使用已配置的 AI，不可用时自动降级为规则聚合），弹窗支持一键复制。
+- **EDU 域名自动沉淀**：新建 EDU 目标时自动将核验后的学校与根域名写入 `custom_schools`，下次检索直接复用。
+- **长稳运行与安全加固**：全局巡检并发队列（上限 3，排队实时显示进度）、删除/重建基线时即时取消在途巡检并防止写回孤儿资产、每日自动清理 90 天前事件与 >1 小时未引用的孤立快照、Basic Auth 按 IP 防爆破限流（10 分钟内失败 10 次锁定 5 分钟并返回 `429`）。
 - **FOFA 自定义端点**：设置页支持配置 `fofa_url`（默认 `https://fofa.info`，兼容如 `fofa.icu` 等自定义端点）与 `fofa_max_pages`，并提供 `POST /api/fofa/test` 连通性验证（错误自动脱敏 API Key）。
+
+### Docker 与 GitHub Actions 部署
+```bash
+# 使用 Docker Compose 一键启动（内置 Chromium 与中文字体，非 root 运行）
+docker compose up -d --build
+```
+- 镜像构建文件：[Dockerfile](Dockerfile)（多阶段 Go 1.26 → `debian:bookworm-slim`）与 [docker-compose.yml](docker-compose.yml)。
+- CI / 自动发版：[.github/workflows/ci-release.yml](.github/workflows/ci-release.yml)（push/PR 自动执行 `go vet` 与 `go test`；推送 `v*` 标签自动交叉编译 Linux amd64/arm64 与 Windows amd64 发布 Release）。
 
 ### 安全与接口约定（本轮审计加固）
 - **本机跨站写保护（CSRF）与 DNS Rebinding 防护**：非 GET/HEAD/OPTIONS 请求若携带跨站 `Origin` 或 `Sec-Fetch-Site: cross-site` 会被 403 拦截；默认无密码监听回环地址时校验 `Host` 白名单（`127.0.0.1` / `localhost` / `[::1]`），防范 DNS Rebinding 绕过。收到 `SIGINT` / `SIGTERM` 会优雅关闭 HTTP 并等待在途巡检收尾（最长 35s 宽限）。

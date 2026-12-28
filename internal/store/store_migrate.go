@@ -175,7 +175,47 @@ func (s *Store) migrate() error {
 	if err := s.normalizeStoredTimestamps(); err != nil {
 		return fmt.Errorf("normalize timestamps: %w", err)
 	}
+	s.initAssetsFTS()
 	return nil
+}
+
+// initAssetsFTS creates a best-effort SQLite FTS5 trigram index synced via triggers.
+// Failure (e.g. build without FTS5) degrades gracefully to escaped LIKE search.
+func (s *Store) initAssetsFTS() {
+	ftsSQL := `
+	CREATE VIRTUAL TABLE IF NOT EXISTS assets_fts USING fts5(
+		host, title, ips, notes,
+		content='assets',
+		content_rowid='id',
+		tokenize='trigram'
+	);
+	CREATE TRIGGER IF NOT EXISTS assets_fts_ai AFTER INSERT ON assets BEGIN
+		INSERT INTO assets_fts(rowid, host, title, ips, notes)
+		VALUES (new.id, COALESCE(new.host,''), COALESCE(new.title,''), COALESCE(new.ips,''), COALESCE(new.notes,''));
+	END;
+	CREATE TRIGGER IF NOT EXISTS assets_fts_ad AFTER DELETE ON assets BEGIN
+		INSERT INTO assets_fts(assets_fts, rowid, host, title, ips, notes)
+		VALUES ('delete', old.id, COALESCE(old.host,''), COALESCE(old.title,''), COALESCE(old.ips,''), COALESCE(old.notes,''));
+	END;
+	CREATE TRIGGER IF NOT EXISTS assets_fts_au AFTER UPDATE OF host, title, ips, notes ON assets BEGIN
+		INSERT INTO assets_fts(assets_fts, rowid, host, title, ips, notes)
+		VALUES ('delete', old.id, COALESCE(old.host,''), COALESCE(old.title,''), COALESCE(old.ips,''), COALESCE(old.notes,''));
+		INSERT INTO assets_fts(rowid, host, title, ips, notes)
+		VALUES (new.id, COALESCE(new.host,''), COALESCE(new.title,''), COALESCE(new.ips,''), COALESCE(new.notes,''));
+	END;
+	`
+	if _, err := s.wdb.Exec(ftsSQL); err != nil {
+		s.hasFTS5 = false
+		return
+	}
+	if s.GetSetting("assets_fts_v1_done") != "1" {
+		if _, err := s.wdb.Exec(`INSERT INTO assets_fts(assets_fts) VALUES('rebuild')`); err != nil {
+			s.hasFTS5 = false
+			return
+		}
+		_ = s.SetSetting("assets_fts_v1_done", "1")
+	}
+	s.hasFTS5 = true
 }
 
 func (s *Store) tableColumns(table string) (map[string]bool, error) {
