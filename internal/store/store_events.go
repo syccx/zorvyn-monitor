@@ -188,7 +188,46 @@ type EventFilter struct {
 	BeforeID  int64 // keyset cursor: only return events with id < BeforeID (0 = from newest)
 	EventType string
 	Severity  string
+	HideNoise bool   // filter out 404/0-status churn and 301/302 title flaps
 	Query     string // matches host or summary substring
+}
+
+const eventNoiseFilterSQL = `NOT (event_type IN ('ASSET_ONLINE','ASSET_OFFLINE','NEW_ASSET') AND (summary LIKE '%状态码: 404%' OR summary LIKE '%状态码 404%' OR summary LIKE '%HTTP 404%' OR summary LIKE '%状态码: 0%' OR summary LIKE '%状态码 0%')) AND NOT (event_type = 'TITLE_CHANGE' AND LOWER(TRIM(COALESCE(new_value,''))) IN ('301 moved permanently','302 found','404 not found','403 forbidden','502 bad gateway','503 service unavailable',''))`
+
+// GetEventQuickStats returns per-category counts for the Events Timeline quick-filter pills.
+func (s *Store) GetEventQuickStats(targetID int64, hideNoise bool) (map[string]int, error) {
+	conds := []string{notIgnoredEventCond}
+	var args []any
+	if targetID > 0 {
+		conds = append(conds, "target_id = ?")
+		args = append(args, targetID)
+	}
+	if hideNoise {
+		conds = append(conds, eventNoiseFilterSQL)
+	}
+	where := strings.Join(conds, " AND ")
+	var all, critical, watchlist, online, changes, risks, newAsset int
+	q := `SELECT
+		COUNT(*),
+		COALESCE(SUM(CASE WHEN COALESCE(severity,'info') = 'critical' THEN 1 ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN event_type = 'WATCHLIST_MATCH' THEN 1 ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN event_type = 'ASSET_ONLINE' THEN 1 ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN event_type IN ('TITLE_CHANGE','DOM_CHANGE','STATUS_CHANGE','IP_CHANGE') THEN 1 ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN event_type IN ('ASSET_OFFLINE','CERT_EXPIRING','DANGLING_CNAME','EXPOSURE_RISK','WILDCARD_ZONE') THEN 1 ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN event_type = 'NEW_ASSET' THEN 1 ELSE 0 END), 0)
+	FROM asset_events WHERE ` + where
+	if err := s.db.QueryRow(q, args...).Scan(&all, &critical, &watchlist, &online, &changes, &risks, &newAsset); err != nil {
+		return nil, err
+	}
+	return map[string]int{
+		"all":       all,
+		"critical":  critical,
+		"watchlist": watchlist,
+		"online":    online,
+		"changes":   changes,
+		"risks":     risks,
+		"new_asset": newAsset,
+	}, nil
 }
 
 // ListEventsFiltered returns one page of events plus total count matching the filters (ignoring cursor).
@@ -256,12 +295,30 @@ func buildEventWhere(f EventFilter) ([]string, []any) {
 		args = append(args, f.TargetID)
 	}
 	if t := strings.TrimSpace(f.EventType); t != "" {
-		conds = append(conds, "event_type = ?")
-		args = append(args, t)
+		parts := strings.Split(t, ",")
+		var types []string
+		for _, p := range parts {
+			if pt := strings.TrimSpace(p); pt != "" {
+				types = append(types, pt)
+			}
+		}
+		if len(types) == 1 {
+			conds = append(conds, "event_type = ?")
+			args = append(args, types[0])
+		} else if len(types) > 1 {
+			ph := strings.Repeat("?,", len(types))
+			conds = append(conds, "event_type IN ("+ph[:len(ph)-1]+")")
+			for _, pt := range types {
+				args = append(args, pt)
+			}
+		}
 	}
 	if sev := strings.ToLower(strings.TrimSpace(f.Severity)); sev != "" {
 		conds = append(conds, "COALESCE(severity, 'info') = ?")
 		args = append(args, sev)
+	}
+	if f.HideNoise {
+		conds = append(conds, eventNoiseFilterSQL)
 	}
 	if q := strings.TrimSpace(f.Query); q != "" {
 		like := "%" + escapeLike(q) + "%"

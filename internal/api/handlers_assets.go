@@ -53,6 +53,7 @@ func (s *Server) handleListEvents(w http.ResponseWriter, r *http.Request) {
 	if offset < 0 {
 		offset = 0
 	}
+	hideNoise := q.Get("hide_noise") == "1" || q.Get("hide_noise") == "true"
 	if paged {
 
 		pageSize, _ := strconv.Atoi(q.Get("page_size"))
@@ -60,12 +61,13 @@ func (s *Server) handleListEvents(w http.ResponseWriter, r *http.Request) {
 			pageSize = limit
 		}
 		if pageSize <= 0 || pageSize > 200 {
-			pageSize = 24
+			pageSize = 40
 		}
 		evs, total, err := s.store.ListEventsPage(store.EventFilter{
 			TargetID:  targetID,
 			EventType: q.Get("event_type"),
 			Severity:  q.Get("severity"),
+			HideNoise: hideNoise,
 			Query:     q.Get("q"),
 		}, offset, pageSize)
 		if err != nil {
@@ -75,7 +77,8 @@ func (s *Server) handleListEvents(w http.ResponseWriter, r *http.Request) {
 		if evs == nil {
 			evs = []model.AssetEvent{}
 		}
-		writeJSON(w, 200, map[string]any{"events": evs, "total": total})
+		stats, _ := s.store.GetEventQuickStats(targetID, hideNoise)
+		writeJSON(w, 200, map[string]any{"events": evs, "total": total, "stats": stats})
 		return
 	}
 
@@ -85,6 +88,7 @@ func (s *Server) handleListEvents(w http.ResponseWriter, r *http.Request) {
 		BeforeID:  parseInt64Default(q.Get("before_id"), 0),
 		EventType: q.Get("event_type"),
 		Severity:  q.Get("severity"),
+		HideNoise: hideNoise,
 		Query:     q.Get("q"),
 	})
 	if err != nil {

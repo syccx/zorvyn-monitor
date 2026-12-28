@@ -667,77 +667,249 @@
           </div>
         </section>
 
-        <!-- TAB 2: Events Timeline (Paginated, Clean Deduplicated Diff) -->
-        <section v-if="activeTab === 'events'" class="space-y-4">
-          <div class="panel rounded-xl p-3.5 flex flex-wrap items-center gap-3">
-            <input v-model="eventSearch" @input="eventPage = 1" placeholder="搜索域名或变动内容..." class="px-3.5 py-1.5 text-sm rounded-lg bg-black/40 border border-white/10 w-64 text-white placeholder-zinc-400 focus:outline-none focus:border-emerald-400" />
-            <select v-model="eventTypeFilter" @change="eventPage = 1" class="px-3 py-1.5 text-sm rounded-lg bg-black/40 border border-white/10 text-zinc-200 cursor-pointer">
-              <option value="">全部变动类型</option>
-              <option value="NEW_ASSET">NEW_ASSET</option>
-              <option value="TITLE_CHANGE">TITLE_CHANGE</option>
-              <option value="STATUS_CHANGE">STATUS_CHANGE</option>
-              <option value="DOM_CHANGE">DOM_CHANGE</option>
-              <option value="IP_CHANGE">IP_CHANGE</option>
-              <option value="CERT_EXPIRING">CERT_EXPIRING</option>
-              <option value="DANGLING_CNAME">DANGLING_CNAME</option>
-              <option value="ASSET_OFFLINE">ASSET_OFFLINE</option>
-              <option value="ASSET_ONLINE">ASSET_ONLINE</option>
-              <option value="EXPOSURE_RISK">EXPOSURE_RISK</option>
-              <option value="WATCHLIST_MATCH">WATCHLIST_MATCH</option>
-              <option value="WILDCARD_ZONE">WILDCARD_ZONE</option>
+        <!-- TAB 2: Events Timeline (Date-Grouped Visual Diff + Batch Folding + Compact Table) -->
+        <section v-if="activeTab === 'events'" class="space-y-3">
+          <!-- Row 1: Quick Filter Pills & View Switcher -->
+          <div class="panel rounded-xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5">
+            <div class="flex flex-wrap items-center gap-1.5 text-xs">
+              <button @click="applyEventPreset('all')" :class="eventQuickPreset === 'all' ? 'bg-emerald-500/20 text-emerald-200 border-emerald-500/35' : 'bg-white/[0.03] text-zinc-300 border-white/[0.07] hover:bg-white/[0.07]'" class="px-2.5 py-1 rounded-full border cursor-pointer transition whitespace-nowrap">
+                全部 <span class="font-mono opacity-75 ml-0.5">{{ eventQuickStats.all }}</span>
+              </button>
+              <button @click="applyEventPreset('critical')" :class="eventQuickPreset === 'critical' ? 'bg-rose-500/20 text-rose-200 border-rose-500/40' : 'bg-white/[0.03] text-zinc-300 border-white/[0.07] hover:bg-white/[0.07]'" class="px-2.5 py-1 rounded-full border cursor-pointer transition whitespace-nowrap">
+                高危告警 <span class="font-mono ml-0.5" :class="eventQuickStats.critical ? 'text-rose-300' : 'opacity-60'">{{ eventQuickStats.critical }}</span>
+              </button>
+              <button @click="applyEventPreset('watchlist')" :class="eventQuickPreset === 'watchlist' ? 'bg-fuchsia-500/20 text-fuchsia-200 border-fuchsia-500/40' : 'bg-white/[0.03] text-zinc-300 border-white/[0.07] hover:bg-white/[0.07]'" class="px-2.5 py-1 rounded-full border cursor-pointer transition whitespace-nowrap">
+                通杀命中 <span class="font-mono ml-0.5" :class="eventQuickStats.watchlist ? 'text-fuchsia-300' : 'opacity-60'">{{ eventQuickStats.watchlist }}</span>
+              </button>
+              <button @click="applyEventPreset('online')" :class="eventQuickPreset === 'online' ? 'bg-teal-500/20 text-teal-200 border-teal-500/40' : 'bg-white/[0.03] text-zinc-300 border-white/[0.07] hover:bg-white/[0.07]'" class="px-2.5 py-1 rounded-full border cursor-pointer transition whitespace-nowrap">
+                恢复上线 <span class="font-mono opacity-75 ml-0.5">{{ eventQuickStats.online }}</span>
+              </button>
+              <button @click="applyEventPreset('changes')" :class="eventQuickPreset === 'changes' ? 'bg-indigo-500/20 text-indigo-200 border-indigo-500/40' : 'bg-white/[0.03] text-zinc-300 border-white/[0.07] hover:bg-white/[0.07]'" class="px-2.5 py-1 rounded-full border cursor-pointer transition whitespace-nowrap">
+                内容变更 <span class="font-mono opacity-75 ml-0.5">{{ eventQuickStats.changes }}</span>
+              </button>
+              <button @click="applyEventPreset('risks')" :class="eventQuickPreset === 'risks' ? 'bg-amber-500/20 text-amber-200 border-amber-500/40' : 'bg-white/[0.03] text-zinc-300 border-white/[0.07] hover:bg-white/[0.07]'" class="px-2.5 py-1 rounded-full border cursor-pointer transition whitespace-nowrap">
+                离线/风险 <span class="font-mono opacity-75 ml-0.5">{{ eventQuickStats.risks }}</span>
+              </button>
+              <button v-if="eventQuickStats.new_asset > 0 || eventQuickPreset === 'new_asset'" @click="applyEventPreset('new_asset')" :class="eventQuickPreset === 'new_asset' ? 'bg-emerald-500/20 text-emerald-200 border-emerald-500/40' : 'bg-white/[0.03] text-zinc-300 border-white/[0.07] hover:bg-white/[0.07]'" class="px-2.5 py-1 rounded-full border cursor-pointer transition whitespace-nowrap">
+                新资产 <span class="font-mono opacity-75 ml-0.5">{{ eventQuickStats.new_asset }}</span>
+              </button>
+            </div>
+            <div class="flex items-center gap-2 ml-auto text-xs">
+              <label :class="eventHideNoise ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-200' : 'bg-black/40 border-white/[0.08] text-zinc-400'"
+                title="自动隐藏 404/0 状态码上线离线抖动，以及标题变为 301/302/404 的噪声变更"
+                class="chk-pill cursor-pointer rounded-lg border transition select-none">
+                <input type="checkbox" v-model="eventHideNoise" class="cursor-pointer" />
+                <span>过滤噪声</span>
+              </label>
+              <label v-if="eventViewMode === 'timeline'" :class="eventFoldBatch ? 'bg-indigo-500/15 border-indigo-500/35 text-indigo-200' : 'bg-black/40 border-white/[0.08] text-zinc-400'"
+                title="将同一分钟、同一学校、同类型的连续变动自动折叠为摘要"
+                class="chk-pill cursor-pointer rounded-lg border transition select-none">
+                <input type="checkbox" v-model="eventFoldBatch" class="cursor-pointer" />
+                <span>同批折叠</span>
+              </label>
+              <div class="inline-flex rounded-lg bg-black/40 border border-white/10 p-0.5 text-xs">
+                <button @click="setEventViewMode('timeline')" :class="eventViewMode === 'timeline' ? 'bg-white/[0.12] text-white' : 'text-zinc-400'" class="px-2.5 py-1 rounded-md cursor-pointer transition whitespace-nowrap">时间轴</button>
+                <button @click="setEventViewMode('table')" :class="eventViewMode === 'table' ? 'bg-white/[0.12] text-white' : 'text-zinc-400'" class="px-2.5 py-1 rounded-md cursor-pointer transition whitespace-nowrap">表格</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Row 2: Search, Dropdown Refine & Batch Controls -->
+          <div class="panel rounded-xl px-3.5 py-2.5 flex flex-wrap items-center gap-2">
+            <input v-model="eventSearch" @input="eventPage = 1" placeholder="搜索域名或变动内容..." class="px-3 py-1.5 text-xs rounded-lg bg-black/40 border border-white/10 flex-1 min-w-[180px] max-w-xs text-white placeholder-zinc-400 focus:outline-none focus:border-emerald-400" />
+            <select v-model="eventTypeFilter" @change="eventQuickPreset = ''; eventPage = 1" class="px-2.5 py-1.5 text-xs rounded-lg bg-black/40 border border-white/10 text-zinc-200 cursor-pointer">
+              <option value="">全部类型</option>
+              <option value="NEW_ASSET">新资产 (NEW_ASSET)</option>
+              <option value="ASSET_ONLINE">恢复上线 (ASSET_ONLINE)</option>
+              <option value="ASSET_OFFLINE">资产离线 (ASSET_OFFLINE)</option>
+              <option value="TITLE_CHANGE">标题变更 (TITLE_CHANGE)</option>
+              <option value="STATUS_CHANGE">状态变更 (STATUS_CHANGE)</option>
+              <option value="DOM_CHANGE">页面变动 (DOM_CHANGE)</option>
+              <option value="IP_CHANGE">IP 变更 (IP_CHANGE)</option>
+              <option value="CERT_EXPIRING">证书告警 (CERT_EXPIRING)</option>
+              <option value="DANGLING_CNAME">悬空接管 (DANGLING_CNAME)</option>
+              <option value="EXPOSURE_RISK">暴露风险 (EXPOSURE_RISK)</option>
+              <option value="WATCHLIST_MATCH">通杀命中 (WATCHLIST_MATCH)</option>
+              <option value="WILDCARD_ZONE">泛解析 (WILDCARD_ZONE)</option>
             </select>
-            <select v-model="eventSeverityFilter" @change="eventPage = 1" class="px-3 py-1.5 text-sm rounded-lg bg-black/40 border border-white/10 text-zinc-200 cursor-pointer">
-              <option value="">全部严重级别</option>
-              <option value="critical">Critical 高危</option>
-              <option value="warning">Warning 警告</option>
-              <option value="info">Info 提示</option>
+            <select v-model="eventSeverityFilter" @change="eventQuickPreset = ''; eventPage = 1" class="px-2.5 py-1.5 text-xs rounded-lg bg-black/40 border border-white/10 text-zinc-200 cursor-pointer">
+              <option value="">全部级别</option>
+              <option value="critical">高危 (Critical)</option>
+              <option value="warning">警告 (Warning)</option>
+              <option value="info">提示 (Info)</option>
             </select>
             <label class="flex items-center gap-1.5 text-xs text-zinc-300 cursor-pointer select-none px-1" title="勾选或取消勾选当前页所有事件">
-              <input type="checkbox" :checked="allPageEventsSelected" @change="toggleSelectAllPageEvents" class="accent-emerald-500 cursor-pointer">全选本页
+              <input type="checkbox" :checked="allPageEventsSelected" @change="toggleSelectAllPageEvents" class="accent-emerald-500 cursor-pointer">全选
             </label>
-            <button v-if="eventSearch || eventTypeFilter || eventSeverityFilter" @click="resetEventFilters" class="px-2.5 py-1.5 text-xs rounded-lg text-zinc-300 hover:text-white hover:bg-white/[0.06] transition cursor-pointer">清除筛选</button>
-            <button v-if="selectedEventIds.length" @click="deleteSelectedEvents" class="px-2.5 py-1.5 text-xs rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-200 border border-rose-500/30 cursor-pointer transition">
+            <button v-if="eventSearch || eventTypeFilter || eventSeverityFilter || eventHideNoise" @click="resetEventFilters" class="px-2 py-1 text-xs rounded-md text-zinc-300 hover:text-white hover:bg-white/[0.06] transition cursor-pointer">重置</button>
+            <button v-if="selectedEventIds.length" @click="deleteSelectedEvents" class="px-2.5 py-1 text-xs rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-200 border border-rose-500/30 cursor-pointer transition">
               删除选中 ({{ selectedEventIds.length }})
             </button>
-            <span class="ml-auto text-xs font-mono text-zinc-300">共 {{ eventServerTotal }} 条 · 第 {{ eventPage }}/{{ eventTotalPages }} 页</span>
-            <button @click="purgeNewAssetEvents" title="删除当前目标范围内所有 NEW_ASSET 类型事件（含早期版本首扫残留记录）；只删时间线记录，不删资产台账" class="px-3 py-1.5 text-xs rounded-lg bg-amber-500/10 hover:bg-amber-500/20 text-amber-200 border border-amber-500/25 cursor-pointer transition">
-              清理 NEW_ASSET
+            <span class="ml-auto text-xs font-mono text-zinc-400 whitespace-nowrap">共 {{ eventServerTotal }} · {{ eventPage }}/{{ eventTotalPages }} 页</span>
+            <button @click="purgeNewAssetEvents" title="删除当前目标范围内所有 NEW_ASSET 类型事件；只删时间线记录，不删资产台账" class="px-2.5 py-1.5 text-xs rounded-lg bg-amber-500/10 hover:bg-amber-500/20 text-amber-200 border border-amber-500/25 cursor-pointer transition whitespace-nowrap">
+              清理新资产
             </button>
-            <button @click="loadEventsPage" :disabled="eventsLoadingMore" class="px-3 py-1.5 text-xs rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-zinc-200 cursor-pointer disabled:opacity-40 transition">
+            <button @click="loadEventsPage" :disabled="eventsLoadingMore" class="px-2.5 py-1.5 text-xs rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-zinc-200 cursor-pointer disabled:opacity-40 transition whitespace-nowrap">
               {{ eventsLoadingMore ? '刷新中…' : '刷新' }}
             </button>
           </div>
 
-          <div class="panel rounded-xl divide-y divider overflow-hidden">
-            <div v-for="ev in pagedEvents" :key="ev.id" @click="openEventAsset(ev)" title="点击查看该资产详情（可按 Esc 关闭）"
-              class="px-5 py-3 hover:bg-white/[0.03] transition flex items-center justify-between gap-4 cursor-pointer group">
-              <input type="checkbox" :checked="selectedEventIds.includes(ev.id)" @click.stop="toggleEventSelect(ev.id)" class="accent-emerald-500 cursor-pointer shrink-0" title="勾选此条记录">
-              <div class="min-w-0 flex-1 space-y-1">
-                <div class="flex items-center gap-2 flex-nowrap min-w-0">
-                  <span v-if="selectedTargetId === 0" class="px-2 py-0.5 text-xs rounded bg-white/[0.08] text-zinc-200 shrink-0">{{ targetNameMap[ev.target_id] || '目标' }}</span>
-                  <span :class="badgeClass(ev.severity)" class="px-2 py-0.5 text-xs rounded font-mono shrink-0" :title="'严重级别: ' + (ev.severity || 'info')">{{ ev.event_type }}</span>
-                  <span class="font-mono text-sm text-emerald-400 font-medium truncate group-hover:underline">{{ ev.host }}</span>
-                </div>
-                <div class="text-xs text-zinc-200 truncate" :title="ev.summary">{{ formatEventSummary(ev) }}</div>
-              </div>
-              <div class="flex items-center gap-3 shrink-0 ml-auto" @click.stop>
-                <span class="text-xs font-mono text-zinc-300 whitespace-nowrap tabular" :title="formatFullTime(ev.created_at)">{{ formatShortTime(ev.created_at) }}</span>
-                <button @click="deleteEvent(ev)" title="删除此条变动记录（不影响资产台账）" class="opacity-0 group-hover:opacity-100 px-2 py-0.5 text-xs rounded bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 border border-rose-500/20 cursor-pointer transition">删除</button>
-                <button @click="locateAssetInLedger(ev)" title="在多维资产台账中筛选出该域名" class="opacity-0 group-hover:opacity-100 px-2 py-0.5 text-xs rounded bg-white/[0.06] hover:bg-white/[0.14] text-zinc-300 border border-white/10 cursor-pointer transition">定位台账</button>
-                <a v-if="evUrl(ev)" :href="evUrl(ev)" target="_blank" rel="noopener" @click.stop title="新标签访问该资产" class="opacity-0 group-hover:opacity-100 text-xs text-emerald-400 hover:underline transition">↗</a>
-              </div>
+          <!-- Empty State -->
+          <div v-if="pagedEvents.length === 0" class="panel rounded-xl py-14 text-center text-sm text-zinc-400">
+            当前筛选条件下暂无变动记录
+            <div v-if="eventSearch || eventTypeFilter || eventSeverityFilter || eventHideNoise" class="mt-3">
+              <button @click="resetEventFilters" class="px-3 py-1.5 text-xs rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-emerald-300 cursor-pointer">重置筛选条件</button>
             </div>
-            <div v-if="pagedEvents.length === 0" class="py-12 text-center text-sm text-zinc-400">
-              当前筛选条件下暂无变动记录
-              <div v-if="eventSearch || eventTypeFilter || eventSeverityFilter" class="mt-3">
-                <button @click="resetEventFilters" class="px-3 py-1.5 text-xs rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-emerald-300 cursor-pointer">清除筛选条件</button>
+          </div>
+
+          <!-- VIEW A: Date-Grouped Visual Diff Timeline -->
+          <div v-else-if="eventViewMode === 'timeline'" class="space-y-3.5">
+            <div v-for="grp in eventTimelineGroups" :key="grp.dateKey" class="space-y-1.5">
+              <div class="flex items-center gap-2.5 px-1 text-xs">
+                <span class="font-semibold text-zinc-200">{{ grp.dateLabel }}</span>
+                <span class="h-px flex-1 bg-white/[0.06]"></span>
+                <span class="font-mono text-zinc-500">{{ grp.total }} 条变动</span>
+              </div>
+
+              <div class="panel rounded-xl divide-y divider overflow-hidden">
+                <template v-for="entry in grp.entries" :key="entry.key">
+                  <!-- Folded Batch Summary Row -->
+                  <div v-if="entry.isBatch" class="bg-white/[0.012]">
+                    <div @click="toggleEventBatch(entry.key)" class="px-4 py-2.5 hover:bg-white/[0.03] transition flex flex-wrap items-center gap-2.5 cursor-pointer">
+                      <input type="checkbox" :checked="isBatchAllSelected(entry.items)" @click.stop="toggleBatchSelect(entry.items)" class="accent-emerald-500 cursor-pointer shrink-0" title="全选本批记录">
+                      <span class="w-2 h-2 rounded-full shrink-0" :class="eventTypeMeta(entry.event_type, entry.severity).dot"></span>
+                      <span class="font-mono text-xs text-zinc-400 w-11 shrink-0 tabular">{{ entry.clock }}</span>
+                      <span v-if="selectedTargetId === 0" class="px-2 py-0.5 text-[11px] rounded bg-white/[0.07] text-zinc-200 shrink-0 whitespace-nowrap">{{ targetNameMap[entry.target_id] || '目标' }}</span>
+                      <span :class="eventTypeMeta(entry.event_type, entry.severity).cls" class="px-2 py-0.5 text-[11px] rounded font-medium shrink-0 whitespace-nowrap">{{ eventTypeMeta(entry.event_type, entry.severity).label }}</span>
+                      <span class="text-xs text-zinc-100 font-medium whitespace-nowrap">{{ entry.items.length }} 个资产</span>
+                      <div class="flex flex-wrap items-center gap-1 min-w-0">
+                        <span v-for="(h, hi) in entry.previewHosts" :key="hi" class="font-mono text-[11px] px-1.5 py-0.5 rounded bg-black/40 text-emerald-300/90 border border-white/[0.06]">{{ h }}</span>
+                        <span v-if="entry.items.length > 3" class="text-[11px] font-mono text-zinc-500">+{{ entry.items.length - 3 }}</span>
+                      </div>
+                      <button type="button" class="ml-auto px-2.5 py-1 text-[11px] rounded-md bg-white/[0.05] hover:bg-white/[0.1] text-zinc-300 cursor-pointer whitespace-nowrap shrink-0">
+                        {{ expandedEventBatches.includes(entry.key) ? '收起 ▲' : '展开明细 ▾' }}
+                      </button>
+                    </div>
+                    <!-- Expanded Batch Child Rows -->
+                    <div v-if="expandedEventBatches.includes(entry.key)" class="border-t border-white/[0.05] bg-black/20 divide-y divide-white/[0.04]">
+                      <div v-for="ev in entry.items" :key="ev.id" @click="openEventAsset(ev)"
+                        class="pl-11 pr-4 py-2 hover:bg-white/[0.03] transition flex flex-wrap md:flex-nowrap items-center justify-between gap-3 cursor-pointer group">
+                        <div class="flex items-start gap-2.5 min-w-0 flex-1">
+                          <input type="checkbox" :checked="selectedEventIds.includes(ev.id)" @click.stop="toggleEventSelect(ev.id)" class="accent-emerald-500 cursor-pointer shrink-0 mt-0.5">
+                          <div class="min-w-0 flex-1 space-y-1">
+                            <span class="font-mono text-xs text-emerald-400 font-medium group-hover:underline break-all">{{ ev.host }}</span>
+                            <div v-if="parseEventDiff(ev).kind === 'diff'" class="flex flex-wrap items-center gap-1.5 text-xs">
+                              <span class="px-1.5 py-0.5 rounded bg-rose-500/12 text-rose-200/90 line-through max-w-[260px] truncate" :title="parseEventDiff(ev).oldVal">{{ parseEventDiff(ev).oldVal }}</span>
+                              <span class="text-zinc-500">→</span>
+                              <span class="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-200 max-w-[260px] truncate" :title="parseEventDiff(ev).newVal">{{ parseEventDiff(ev).newVal }}</span>
+                            </div>
+                            <div v-else-if="parseEventDiff(ev).kind === 'status'" class="flex flex-wrap items-center gap-1.5 text-xs">
+                              <span v-if="parseEventDiff(ev).code" :class="parseEventDiff(ev).code >= 200 && parseEventDiff(ev).code < 400 ? statusClass(parseEventDiff(ev).code) : 'bg-zinc-700/40 text-zinc-400'" class="px-1.5 py-0.5 rounded font-mono text-[11px]">HTTP {{ parseEventDiff(ev).code }}</span>
+                              <span v-if="parseEventDiff(ev).title" class="text-zinc-200 truncate max-w-[340px]">{{ parseEventDiff(ev).title }}</span>
+                              <span v-else-if="parseEventDiff(ev).note" class="text-zinc-400">{{ parseEventDiff(ev).note }}</span>
+                              <span v-else class="text-zinc-500">无标题</span>
+                            </div>
+                            <div v-else class="text-xs text-zinc-300 truncate" :title="ev.summary">{{ parseEventDiff(ev).text }}</div>
+                          </div>
+                        </div>
+                        <div class="flex items-center gap-2 shrink-0" @click.stop>
+                          <span v-if="eventAssetTestStatus(ev)" :class="testStatusMeta(eventAssetTestStatus(ev)).cls" class="px-2 py-0.5 rounded-full text-[11px] border whitespace-nowrap">{{ testStatusMeta(eventAssetTestStatus(ev)).label }}</span>
+                          <a v-if="evUrl(ev)" :href="evUrl(ev)" target="_blank" rel="noopener" title="新标签访问" class="text-xs text-zinc-500 hover:text-emerald-300 px-1">↗</a>
+                          <button @click="locateAssetInLedger(ev)" title="定位台账" class="text-[11px] text-zinc-500 hover:text-zinc-100 cursor-pointer px-1">定位</button>
+                          <button @click="deleteEvent(ev)" title="删除记录" class="text-[11px] text-zinc-500 hover:text-rose-300 cursor-pointer px-1">删除</button>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  <!-- Single Event Row -->
+                  <div v-else @click="openEventAsset(entry.ev)" title="点击查看该资产详情"
+                    class="px-4 py-2.5 hover:bg-white/[0.03] transition flex flex-wrap md:flex-nowrap items-center justify-between gap-3 cursor-pointer group">
+                    <div class="flex items-start gap-2.5 min-w-0 flex-1">
+                      <input type="checkbox" :checked="selectedEventIds.includes(entry.ev.id)" @click.stop="toggleEventSelect(entry.ev.id)" class="accent-emerald-500 cursor-pointer shrink-0 mt-1">
+                      <div class="flex items-center gap-2 shrink-0 pt-0.5">
+                        <span class="w-2 h-2 rounded-full shrink-0" :class="eventTypeMeta(entry.ev.event_type, entry.ev.severity).dot"></span>
+                        <span class="font-mono text-xs text-zinc-400 w-11 tabular" :title="formatFullTime(entry.ev.created_at)">{{ entry.clock }}</span>
+                        <span :class="eventTypeMeta(entry.ev.event_type, entry.ev.severity).cls" class="px-2 py-0.5 text-[11px] rounded font-medium w-[68px] text-center whitespace-nowrap">{{ eventTypeMeta(entry.ev.event_type, entry.ev.severity).label }}</span>
+                      </div>
+                      <div class="min-w-0 flex-1 space-y-1">
+                        <div class="flex items-center gap-2 min-w-0">
+                          <span v-if="selectedTargetId === 0" class="px-1.5 py-0.5 text-[11px] rounded bg-white/[0.07] text-zinc-300 shrink-0 whitespace-nowrap">{{ targetNameMap[entry.ev.target_id] || '目标' }}</span>
+                          <span class="font-mono text-sm text-emerald-400 font-medium truncate group-hover:underline">{{ entry.ev.host }}</span>
+                        </div>
+                        <div v-if="parseEventDiff(entry.ev).kind === 'diff'" class="flex flex-wrap items-center gap-1.5 text-xs">
+                          <span class="px-1.5 py-0.5 rounded bg-rose-500/12 text-rose-200/90 line-through max-w-[300px] truncate" :title="parseEventDiff(entry.ev).oldVal">{{ parseEventDiff(entry.ev).oldVal }}</span>
+                          <span class="text-zinc-500">→</span>
+                          <span class="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-200 max-w-[300px] truncate" :title="parseEventDiff(entry.ev).newVal">{{ parseEventDiff(entry.ev).newVal }}</span>
+                        </div>
+                        <div v-else-if="parseEventDiff(entry.ev).kind === 'status'" class="flex flex-wrap items-center gap-1.5 text-xs">
+                          <span v-if="parseEventDiff(entry.ev).code" :class="parseEventDiff(entry.ev).code >= 200 && parseEventDiff(entry.ev).code < 400 ? statusClass(parseEventDiff(entry.ev).code) : 'bg-zinc-700/40 text-zinc-400'" class="px-1.5 py-0.5 rounded font-mono text-[11px]">HTTP {{ parseEventDiff(entry.ev).code }}</span>
+                          <span v-if="parseEventDiff(entry.ev).title" class="text-zinc-200 truncate max-w-[420px]">{{ parseEventDiff(entry.ev).title }}</span>
+                          <span v-else-if="parseEventDiff(entry.ev).note" class="text-zinc-400">{{ parseEventDiff(entry.ev).note }}</span>
+                          <span v-else class="text-zinc-500">无标题</span>
+                        </div>
+                        <div v-else class="text-xs text-zinc-300 truncate" :title="entry.ev.summary">{{ parseEventDiff(entry.ev).text }}</div>
+                      </div>
+                    </div>
+                    <div class="flex items-center gap-2 shrink-0 ml-auto" @click.stop>
+                      <span v-if="eventAssetTestStatus(entry.ev)" :class="testStatusMeta(eventAssetTestStatus(entry.ev)).cls" class="px-2 py-0.5 rounded-full text-[11px] border whitespace-nowrap">{{ testStatusMeta(eventAssetTestStatus(entry.ev)).label }}</span>
+                      <a v-if="evUrl(entry.ev)" :href="evUrl(entry.ev)" target="_blank" rel="noopener" title="新标签访问" class="text-xs text-zinc-500 hover:text-emerald-300 px-1 transition">↗</a>
+                      <button @click="locateAssetInLedger(entry.ev)" title="定位台账" class="text-xs text-zinc-500 hover:text-zinc-100 cursor-pointer px-1 transition">定位</button>
+                      <button @click="deleteEvent(entry.ev)" title="删除此条记录" class="text-xs text-zinc-500 hover:text-rose-300 cursor-pointer px-1 transition">删除</button>
+                    </div>
+                  </div>
+                </template>
               </div>
             </div>
           </div>
 
+          <!-- VIEW B: Compact Aligned Table (6-col table-fixed, 0 overflow at 1440px) -->
+          <div v-else class="panel rounded-xl overflow-hidden overflow-x-auto">
+            <table class="w-full table-fixed text-sm text-left">
+              <thead class="text-xs border-b divider bg-white/[0.02] text-zinc-400">
+                <tr>
+                  <th class="pl-3 pr-1 py-2.5 w-[34px]"><input type="checkbox" :checked="allPageEventsSelected" @change="toggleSelectAllPageEvents" class="accent-emerald-500 cursor-pointer" /></th>
+                  <th class="px-2 py-2.5 w-[98px]">时间</th>
+                  <th class="px-2 py-2.5 w-[86px]">类型</th>
+                  <th class="px-2.5 py-2.5 w-[27%]">资产 / 学校</th>
+                  <th class="px-2.5 py-2.5">变更详情 (旧值 → 新值)</th>
+                  <th class="px-2.5 py-2.5 w-[132px] text-right">操作</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divider">
+                <tr v-for="ev in pagedEvents" :key="ev.id" @click="openEventAsset(ev)" class="hover:bg-white/[0.03] cursor-pointer transition">
+                  <td class="pl-3 pr-1 py-2" @click.stop><input type="checkbox" :checked="selectedEventIds.includes(ev.id)" @click="toggleEventSelect(ev.id)" class="accent-emerald-500 cursor-pointer" /></td>
+                  <td class="px-2 py-2 font-mono text-[11px] text-zinc-400 whitespace-nowrap" :title="formatFullTime(ev.created_at)">{{ formatShortTime(ev.created_at) }}</td>
+                  <td class="px-2 py-2"><span :class="eventTypeMeta(ev.event_type, ev.severity).cls" class="px-1.5 py-0.5 rounded text-[11px] font-medium whitespace-nowrap">{{ eventTypeMeta(ev.event_type, ev.severity).label }}</span></td>
+                  <td class="px-2.5 py-2 text-xs min-w-0">
+                    <div class="font-mono text-emerald-300 truncate" :title="ev.host">{{ ev.host }}</div>
+                    <div v-if="selectedTargetId === 0" class="text-[11px] text-zinc-400 truncate">{{ targetNameMap[ev.target_id] || '目标' }}</div>
+                  </td>
+                  <td class="px-2.5 py-2 text-xs min-w-0">
+                    <div v-if="parseEventDiff(ev).kind === 'diff'" class="flex items-center gap-1.5 min-w-0">
+                      <span class="px-1.5 py-0.5 rounded bg-rose-500/12 text-rose-200/90 line-through truncate max-w-[44%]" :title="parseEventDiff(ev).oldVal">{{ parseEventDiff(ev).oldVal }}</span>
+                      <span class="text-zinc-500 shrink-0">→</span>
+                      <span class="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-200 truncate max-w-[44%]" :title="parseEventDiff(ev).newVal">{{ parseEventDiff(ev).newVal }}</span>
+                    </div>
+                    <div v-else-if="parseEventDiff(ev).kind === 'status'" class="flex items-center gap-1.5 min-w-0">
+                      <span v-if="parseEventDiff(ev).code" :class="parseEventDiff(ev).code >= 200 && parseEventDiff(ev).code < 400 ? statusClass(parseEventDiff(ev).code) : 'bg-zinc-700/40 text-zinc-400'" class="px-1.5 py-0.5 rounded font-mono text-[11px] shrink-0">{{ parseEventDiff(ev).code }}</span>
+                      <span class="text-zinc-300 truncate min-w-0">{{ parseEventDiff(ev).title || parseEventDiff(ev).note || '无标题' }}</span>
+                    </div>
+                    <div v-else class="text-zinc-300 truncate" :title="ev.summary">{{ parseEventDiff(ev).text }}</div>
+                  </td>
+                  <td class="px-2.5 py-2 text-xs text-right whitespace-nowrap" @click.stop>
+                    <a v-if="evUrl(ev)" :href="evUrl(ev)" target="_blank" rel="noopener" title="新标签访问" class="text-zinc-500 hover:text-emerald-300 px-1">↗</a>
+                    <button @click="locateAssetInLedger(ev)" class="text-zinc-500 hover:text-zinc-100 cursor-pointer px-1">定位</button>
+                    <button @click="deleteEvent(ev)" class="text-zinc-500 hover:text-rose-300 cursor-pointer px-1">删除</button>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
           <!-- Pagination -->
           <div v-if="eventTotalPages > 1" class="flex items-center justify-end gap-2 text-xs">
-            <span class="text-zinc-400 mr-auto">点击任意事件行可直接查看该资产详情与历史变动</span>
+            <span class="text-zinc-400 mr-auto">点击任意记录可查看资产详情与完整历史变动</span>
             <button @click="eventPage = Math.max(1, eventPage - 1)" :disabled="eventPage === 1" class="px-3 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] disabled:opacity-40 text-zinc-200 cursor-pointer">上一页</button>
             <span class="font-mono text-zinc-300 px-2">{{ eventPage }} / {{ eventTotalPages }}</span>
             <button @click="eventPage = Math.min(eventTotalPages, eventPage + 1)" :disabled="eventPage === eventTotalPages" class="px-3 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] disabled:opacity-40 text-zinc-200 cursor-pointer">下一页</button>

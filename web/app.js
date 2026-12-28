@@ -96,11 +96,18 @@ createApp({
     const shotBust = ref(Date.now());
     const capturingAssetIds = ref([]);
 
+    const EVENT_PAGE_SIZE = 40;
     const eventSearch = ref(initParams.get('q_ev') || '');
     const eventTypeFilter = ref(initParams.get('ev_type') || '');
     const eventSeverityFilter = ref(initParams.get('ev_sev') || '');
     const eventPage = ref(1);
     const selectedEventIds = ref([]);
+    const eventViewMode = ref((typeof localStorage !== 'undefined' && localStorage.getItem('zorvyn_event_view')) || 'timeline');
+    const eventHideNoise = ref(false);
+    const eventFoldBatch = ref(true);
+    const eventQuickPreset = ref('all');
+    const eventQuickStats = ref({ all: 0, critical: 0, watchlist: 0, online: 0, changes: 0, risks: 0, new_asset: 0 });
+    const expandedEventBatches = ref([]);
 
     const assetView = ref(['host', 'ip', 'tech'].includes(initParams.get('view')) ? initParams.get('view') : 'host');
     const assetSearch = ref(initParams.get('q') || '');
@@ -1630,6 +1637,7 @@ createApp({
       if (eventSearch.value.trim()) params.set('q', eventSearch.value.trim());
       if (eventTypeFilter.value) params.set('event_type', eventTypeFilter.value);
       if (eventSeverityFilter.value) params.set('severity', eventSeverityFilter.value);
+      if (eventHideNoise.value) params.set('hide_noise', '1');
       if (offset > 0) params.set('offset', String(offset));
       return params;
     }
@@ -1638,17 +1646,29 @@ createApp({
       const mySeq = ++eventsReqSeq;
       eventsLoadingMore.value = true;
       try {
-        const offset = Math.max(0, (eventPage.value - 1) * 24);
-        const p = buildEventQueryParams(offset, 24);
-        p.set('page_size', '24');
+        const offset = Math.max(0, (eventPage.value - 1) * EVENT_PAGE_SIZE);
+        const p = buildEventQueryParams(offset, EVENT_PAGE_SIZE);
+        p.set('page_size', String(EVENT_PAGE_SIZE));
         p.set('paged', '1');
         const res = await apiJSON('/api/events?' + p.toString());
         if (mySeq !== eventsReqSeq) return;
         events.value = Array.isArray(res.events) ? res.events : [];
         eventServerTotal.value = Number(res.total) || 0;
+        if (res.stats && typeof res.stats === 'object') {
+          eventQuickStats.value = {
+            all: Number(res.stats.all) || 0,
+            critical: Number(res.stats.critical) || 0,
+            watchlist: Number(res.stats.watchlist) || 0,
+            online: Number(res.stats.online) || 0,
+            changes: Number(res.stats.changes) || 0,
+            risks: Number(res.stats.risks) || 0,
+            new_asset: Number(res.stats.new_asset) || 0,
+          };
+        }
         selectedEventIds.value = [];
-        if (eventPage.value > Math.max(1, Math.ceil(eventServerTotal.value / 24))) {
-          eventPage.value = Math.max(1, Math.ceil(eventServerTotal.value / 24));
+        expandedEventBatches.value = [];
+        if (eventPage.value > Math.max(1, Math.ceil(eventServerTotal.value / EVENT_PAGE_SIZE))) {
+          eventPage.value = Math.max(1, Math.ceil(eventServerTotal.value / EVENT_PAGE_SIZE));
         }
       } catch (e) {
         if (mySeq === eventsReqSeq) showToast('事件加载失败：' + e.message, true);
@@ -1658,11 +1678,11 @@ createApp({
     }
 
     let eventFilterDebounce = null;
-    watch([eventSearch, eventTypeFilter, eventSeverityFilter], () => {
+    watch([eventSearch, eventTypeFilter, eventSeverityFilter, eventHideNoise], () => {
       if (activeTab.value !== 'events') return;
       if (eventPage.value !== 1) { eventPage.value = 1; return; }
       if (eventFilterDebounce) clearTimeout(eventFilterDebounce);
-      eventFilterDebounce = setTimeout(() => loadEventsPage(), 250);
+      eventFilterDebounce = setTimeout(() => loadEventsPage(), 200);
     });
     watch(eventPage, () => {
       if (activeTab.value === 'events') loadEventsPage();
@@ -1801,13 +1821,178 @@ createApp({
         return true;
       });
     });
-    const eventTotalPages = computed(() => Math.max(1, Math.ceil((activeTab.value === 'events' ? eventServerTotal.value : filteredEvents.value.length) / 24)));
-    const pagedEvents = computed(() => activeTab.value === 'events' ? events.value : filteredEvents.value.slice((eventPage.value - 1) * 24, eventPage.value * 24));
+    const eventTotalPages = computed(() => Math.max(1, Math.ceil((activeTab.value === 'events' ? eventServerTotal.value : filteredEvents.value.length) / EVENT_PAGE_SIZE)));
+    const pagedEvents = computed(() => activeTab.value === 'events' ? events.value : filteredEvents.value.slice((eventPage.value - 1) * EVENT_PAGE_SIZE, eventPage.value * EVENT_PAGE_SIZE));
+
+    function setEventViewMode(mode) {
+      eventViewMode.value = mode === 'table' ? 'table' : 'timeline';
+      try { localStorage.setItem('zorvyn_event_view', eventViewMode.value); } catch (_) {}
+    }
+
+    function applyEventPreset(preset) {
+      eventQuickPreset.value = preset;
+      eventSeverityFilter.value = '';
+      if (preset === 'all') { eventTypeFilter.value = ''; }
+      else if (preset === 'critical') { eventTypeFilter.value = ''; eventSeverityFilter.value = 'critical'; }
+      else if (preset === 'watchlist') { eventTypeFilter.value = 'WATCHLIST_MATCH'; }
+      else if (preset === 'online') { eventTypeFilter.value = 'ASSET_ONLINE'; }
+      else if (preset === 'changes') { eventTypeFilter.value = 'TITLE_CHANGE,DOM_CHANGE,STATUS_CHANGE,IP_CHANGE'; }
+      else if (preset === 'risks') { eventTypeFilter.value = 'ASSET_OFFLINE,CERT_EXPIRING,DANGLING_CNAME,EXPOSURE_RISK,WILDCARD_ZONE'; }
+      else if (preset === 'new_asset') { eventTypeFilter.value = 'NEW_ASSET'; }
+      eventPage.value = 1;
+    }
+
+    function toggleEventBatch(key) {
+      const s = new Set(expandedEventBatches.value);
+      if (s.has(key)) s.delete(key); else s.add(key);
+      expandedEventBatches.value = [...s];
+    }
+
+    function isBatchAllSelected(items) {
+      if (!items || !items.length) return false;
+      return items.every(ev => selectedEventIds.value.includes(ev.id));
+    }
+
+    function toggleBatchSelect(items) {
+      const set = new Set(selectedEventIds.value);
+      const all = isBatchAllSelected(items);
+      for (const ev of items) {
+        if (all) set.delete(ev.id); else set.add(ev.id);
+      }
+      selectedEventIds.value = [...set];
+    }
+
+    function eventTypeMeta(type, sev) {
+      const map = {
+        NEW_ASSET:       { label: '新资产',   cls: 'bg-emerald-500/15 text-emerald-200 border border-emerald-500/30', dot: 'bg-emerald-400' },
+        ASSET_ONLINE:    { label: '恢复上线', cls: 'bg-teal-500/15 text-teal-200 border border-teal-500/30',          dot: 'bg-teal-400' },
+        ASSET_OFFLINE:   { label: '资产离线', cls: 'bg-amber-500/15 text-amber-200 border border-amber-500/30',       dot: 'bg-amber-400' },
+        TITLE_CHANGE:    { label: '标题变更', cls: 'bg-indigo-500/15 text-indigo-200 border border-indigo-500/30',    dot: 'bg-indigo-400' },
+        STATUS_CHANGE:   { label: '状态变更', cls: 'bg-sky-500/15 text-sky-200 border border-sky-500/30',             dot: 'bg-sky-400' },
+        DOM_CHANGE:      { label: '页面变动', cls: 'bg-violet-500/15 text-violet-200 border border-violet-500/30',    dot: 'bg-violet-400' },
+        IP_CHANGE:       { label: 'IP 变更',  cls: 'bg-amber-500/15 text-amber-200 border border-amber-500/30',       dot: 'bg-amber-400' },
+        CERT_EXPIRING:   { label: '证书告警', cls: 'bg-rose-500/15 text-rose-200 border border-rose-500/30',          dot: 'bg-rose-400' },
+        DANGLING_CNAME:  { label: '悬空接管', cls: 'bg-rose-500/20 text-rose-200 border border-rose-500/40',          dot: 'bg-rose-400' },
+        EXPOSURE_RISK:   { label: '暴露风险', cls: 'bg-rose-500/20 text-rose-200 border border-rose-500/40',          dot: 'bg-rose-400' },
+        WATCHLIST_MATCH: { label: '通杀命中', cls: 'bg-fuchsia-500/20 text-fuchsia-200 border border-fuchsia-500/40', dot: 'bg-fuchsia-400' },
+        WILDCARD_ZONE:   { label: '泛解析',   cls: 'bg-zinc-500/15 text-zinc-300 border border-zinc-500/30',          dot: 'bg-zinc-400' },
+      };
+      if (map[type]) return map[type];
+      return { label: type || '变动', cls: badgeClass(sev), dot: 'bg-zinc-400' };
+    }
+
+    function parseEventDiff(ev) {
+      if (!ev) return { kind: 'text', text: '' };
+      const t = ev.event_type;
+      const sum = String(ev.summary || '').trim();
+      if (t === 'IP_CHANGE') {
+        const oldV = ev.old_value ? dedupIPs(ev.old_value) : '';
+        const newV = ev.new_value ? dedupIPs(ev.new_value) : '';
+        if (oldV || newV) return { kind: 'diff', oldVal: oldV || '空', newVal: newV || '空' };
+      }
+      if (t === 'TITLE_CHANGE' || t === 'STATUS_CHANGE') {
+        if (ev.old_value || ev.new_value) {
+          return { kind: 'diff', oldVal: cleanTitle(ev.old_value) || '空', newVal: cleanTitle(ev.new_value) || '空' };
+        }
+        const m = sum.match(/\(([^→]+)→([^)]+)\)/);
+        if (m) {
+          return {
+            kind: 'diff',
+            oldVal: m[1].trim().replace(/^["']|["']$/g, '') || '空',
+            newVal: m[2].trim().replace(/^["']|["']$/g, '') || '空',
+          };
+        }
+      }
+      if (t === 'ASSET_ONLINE' || t === 'NEW_ASSET' || t === 'ASSET_OFFLINE') {
+        const codeMatch = sum.match(/(?:状态码[:：\s]*|HTTP\s*)(\d{1,3})/i);
+        const code = codeMatch ? Number(codeMatch[1]) : 0;
+        let title = '';
+        const tm = sum.match(/标题[:：]\s*([^)）]+)/);
+        if (tm) {
+          const raw = tm[1].trim();
+          title = (raw === '无' || raw === '-') ? '' : cleanTitle(raw);
+        }
+        let note = '';
+        if (t === 'ASSET_OFFLINE') {
+          const nm = sum.match(/[(（]([^)）]+)[)）]/);
+          note = nm ? nm[1].trim() : '';
+        }
+        return { kind: 'status', code, title, note };
+      }
+      let clean = cleanTitle(sum);
+      if (ev.host && clean.includes(ev.host)) {
+        clean = clean.replace(new RegExp('^[^:：]*[:：]\\s*' + ev.host.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\s*'), '').trim();
+      }
+      return { kind: 'text', text: clean || formatEventSummary(ev) };
+    }
+
+    function eventDateParts(ts) {
+      if (!ts) return { key: 'unknown', label: '未知日期', clock: '' };
+      const d = new Date(ts);
+      if (isNaN(d.getTime())) return { key: 'unknown', label: String(ts).slice(0, 10), clock: '' };
+      const pad = (n) => String(n).padStart(2, '0');
+      const key = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+      const mmdd = `${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+      const clock = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+      const now = new Date();
+      const todayKey = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+      const y = new Date(now.getTime() - 86400000);
+      const yKey = `${y.getFullYear()}-${pad(y.getMonth() + 1)}-${pad(y.getDate())}`;
+      let label = mmdd;
+      if (key === todayKey) label = `今天 · ${mmdd}`;
+      else if (key === yKey) label = `昨天 · ${mmdd}`;
+      return { key, label, clock };
+    }
+
+    function eventAssetTestStatus(ev) {
+      const a = findAssetForEvent(ev);
+      return a ? (a.test_status || '') : '';
+    }
+
+    const eventTimelineGroups = computed(() => {
+      const list = pagedEvents.value || [];
+      const dayMap = new Map();
+      for (const ev of list) {
+        const dp = eventDateParts(ev.created_at);
+        if (!dayMap.has(dp.key)) {
+          dayMap.set(dp.key, { dateKey: dp.key, dateLabel: dp.label, total: 0, entries: [] });
+        }
+        const grp = dayMap.get(dp.key);
+        grp.total++;
+        const minuteKey = `${dp.key} ${dp.clock}`;
+        const prev = grp.entries[grp.entries.length - 1];
+        if (eventFoldBatch.value && prev && prev.minuteKey === minuteKey && prev.target_id === ev.target_id && prev.event_type === ev.event_type) {
+          prev.items.push(ev);
+        } else {
+          grp.entries.push({
+            minuteKey,
+            clock: dp.clock,
+            target_id: ev.target_id,
+            event_type: ev.event_type,
+            severity: ev.severity,
+            items: [ev],
+          });
+        }
+      }
+      const out = [];
+      for (const grp of dayMap.values()) {
+        const entries = grp.entries.map(e => {
+          const isBatch = eventFoldBatch.value && e.items.length >= 2;
+          const key = `${e.minuteKey}|${e.target_id}|${e.event_type}`;
+          const previewHosts = e.items.slice(0, 3).map(x => String(x.host || '').split('.')[0] || x.host);
+          return { ...e, isBatch, key, ev: e.items[0], previewHosts };
+        });
+        out.push({ dateKey: grp.dateKey, dateLabel: grp.dateLabel, total: grp.total, entries });
+      }
+      return out;
+    });
 
     function resetEventFilters() {
       eventSearch.value = '';
       eventTypeFilter.value = '';
       eventSeverityFilter.value = '';
+      eventQuickPreset.value = 'all';
+      eventHideNoise.value = false;
       eventPage.value = 1;
       if (activeTab.value === 'events') loadEventsPage();
     }
@@ -3255,6 +3440,9 @@ ${recentEvs.length ? recentEvs.map(ev => `<tr><td class="mono">${esc(formatShort
       openCreateModal, openEditModal, saveTarget, testWebhook, testingFofa, fofaTestResult, testFofa, formatQuota, canStepAsset, stepAsset,
       testAI, testingAI, aiTestResult,
       eventSearch, eventTypeFilter, eventSeverityFilter, eventPage, eventTotalPages, filteredEvents, pagedEvents,
+      eventViewMode, eventHideNoise, eventFoldBatch, eventQuickPreset, eventQuickStats, expandedEventBatches, eventTimelineGroups,
+      setEventViewMode, applyEventPreset, toggleEventBatch, isBatchAllSelected, toggleBatchSelect,
+      eventTypeMeta, parseEventDiff, eventDateParts, eventAssetTestStatus,
       eventServerTotal, eventsLoadingMore, resetEventFilters, loadEventsPage, openEventAsset, locateAssetInLedger, evUrl,
       selectedEventIds, allPageEventsSelected, toggleEventSelect, toggleSelectAllPageEvents,
       deleteEvent, deleteSelectedEvents, purgeNewAssetEvents,

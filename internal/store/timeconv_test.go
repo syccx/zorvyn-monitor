@@ -89,3 +89,49 @@ func TestTimestampCanonicalizationAndMixedFormats(t *testing.T) {
 		}
 	}
 }
+
+func TestEventsHideNoiseAndQuickStats(t *testing.T) {
+	st, err := New(filepath.Join(t.TempDir(), "evstats.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	tgt := &model.Target{Name: "统计学校", RootDomain: "evstats.edu.cn", Enabled: true}
+	if err := st.CreateTarget(tgt); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	evs := []model.AssetEvent{
+		{TargetID: tgt.ID, Host: "n1.evstats.edu.cn", EventType: model.EventAssetOnline, Severity: "info", Summary: "资产恢复上线: n1.evstats.edu.cn (状态码 404, 标题: 无)", CreatedAt: now},
+		{TargetID: tgt.ID, Host: "n2.evstats.edu.cn", EventType: model.EventTitleChange, Severity: "warning", OldValue: "首页", NewValue: "302 Found", Summary: `网页标题变更: ("首页" → "302 Found")`, CreatedAt: now},
+		{TargetID: tgt.ID, Host: "ok.evstats.edu.cn", EventType: model.EventAssetOnline, Severity: "info", Summary: "资产恢复上线: ok.evstats.edu.cn (状态码 200, 标题: 教务处)", CreatedAt: now},
+		{TargetID: tgt.ID, Host: "wl.evstats.edu.cn", EventType: model.EventWatchlistMatch, Severity: "critical", Summary: "命中通杀组件规则", CreatedAt: now},
+		{TargetID: tgt.ID, Host: "ip.evstats.edu.cn", EventType: model.EventIPChange, Severity: "warning", OldValue: "1.1.1.1", NewValue: "2.2.2.2", Summary: "IP 变更", CreatedAt: now},
+	}
+	for i := range evs {
+		if err := st.InsertEvent(&evs[i]); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	rawStats, err := st.GetEventQuickStats(tgt.ID, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rawStats["all"] != 5 || rawStats["online"] != 2 || rawStats["changes"] != 2 || rawStats["watchlist"] != 1 || rawStats["critical"] != 1 {
+		t.Fatalf("unexpected raw stats: %+v", rawStats)
+	}
+	cleanStats, err := st.GetEventQuickStats(tgt.ID, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cleanStats["all"] != 3 || cleanStats["online"] != 1 || cleanStats["changes"] != 1 {
+		t.Fatalf("unexpected clean stats (404 & 302 noise should be dropped): %+v", cleanStats)
+	}
+
+	// Comma-separated EventType filter.
+	filtered, total, err := st.ListEventsPage(EventFilter{TargetID: tgt.ID, EventType: "TITLE_CHANGE,IP_CHANGE", HideNoise: true}, 0, 20)
+	if err != nil || total != 1 || len(filtered) != 1 || filtered[0].Host != "ip.evstats.edu.cn" {
+		t.Fatalf("expected only ip.evstats.edu.cn, got total=%d len=%d err=%v", total, len(filtered), err)
+	}
+}
