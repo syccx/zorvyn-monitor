@@ -116,11 +116,16 @@ type gzipResponseWriter struct {
 	http.ResponseWriter
 	gw          *gzip.Writer
 	wroteHeader bool
+	useGzip     bool
 }
 
 func (g *gzipResponseWriter) WriteHeader(code int) {
-	if !g.wroteHeader {
-		g.wroteHeader = true
+	if g.wroteHeader {
+		return
+	}
+	g.wroteHeader = true
+	g.useGzip = code >= 200 && code != http.StatusNoContent && code != http.StatusNotModified && g.Header().Get("Content-Encoding") == ""
+	if g.useGzip {
 		g.Header().Del("Content-Length")
 		g.Header().Set("Content-Encoding", "gzip")
 		g.Header().Add("Vary", "Accept-Encoding")
@@ -132,25 +137,43 @@ func (g *gzipResponseWriter) Write(p []byte) (int, error) {
 	if !g.wroteHeader {
 		g.WriteHeader(http.StatusOK)
 	}
+	if !g.useGzip {
+		return g.ResponseWriter.Write(p)
+	}
 	return g.gw.Write(p)
+}
+
+func hasCompressedExt(p string) bool {
+	low := strings.ToLower(p)
+	for _, ext := range []string{".woff2", ".woff", ".png", ".jpg", ".jpeg", ".webp", ".gif", ".ico", ".zip", ".gz"} {
+		if strings.HasSuffix(low, ext) {
+			return true
+		}
+	}
+	return false
 }
 
 func gzipMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") ||
+		if r.Method == http.MethodHead ||
+			!strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") ||
 			strings.HasPrefix(r.URL.Path, "/screenshots/") ||
-			r.URL.Path == "/api/maintenance/backup" {
+			r.URL.Path == "/api/maintenance/backup" ||
+			hasCompressedExt(r.URL.Path) {
 			next.ServeHTTP(w, r)
 			return
 		}
 		gw := gzipWriterPool.Get().(*gzip.Writer)
 		gw.Reset(w)
+		grw := &gzipResponseWriter{ResponseWriter: w, gw: gw}
 		defer func() {
-			_ = gw.Close()
+			if grw.useGzip {
+				_ = gw.Close()
+			}
 			gw.Reset(io.Discard)
 			gzipWriterPool.Put(gw)
 		}()
-		next.ServeHTTP(&gzipResponseWriter{ResponseWriter: w, gw: gw}, r)
+		next.ServeHTTP(grw, r)
 	})
 }
 

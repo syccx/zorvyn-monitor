@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"compress/gzip"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -330,5 +331,82 @@ func TestDigestOverrideMergesSavedFilters(t *testing.T) {
 	}
 	if hookHits != 0 {
 		t.Fatalf("webhook received %d requests despite severity filter skipping digest", hookHits)
+	}
+}
+
+func TestGzipMiddleware(t *testing.T) {
+	wantBody := strings.Repeat(`{"status":"ok","msg":"zorvyn"}`, 8)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/test", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(wantBody))
+	})
+	mux.HandleFunc("/api/304", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotModified)
+	})
+	mux.HandleFunc("/api/204", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("/fonts/test.woff2", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("raw-woff2-bytes"))
+	})
+	h := gzipMiddleware(mux)
+
+	// 1. 200 OK with Accept-Encoding: gzip -> valid gzip stream decoding to exact body.
+	req := httptest.NewRequest(http.MethodGet, "/api/test", nil)
+	req.Header.Set("Accept-Encoding", "gzip")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || rec.Header().Get("Content-Encoding") != "gzip" {
+		t.Fatalf("200 GET expected gzip, got code=%d enc=%q", rec.Code, rec.Header().Get("Content-Encoding"))
+	}
+	zr, err := gzip.NewReader(rec.Body)
+	if err != nil {
+		t.Fatalf("gzip.NewReader: %v", err)
+	}
+	got, err := io.ReadAll(zr)
+	_ = zr.Close()
+	if err != nil || string(got) != wantBody {
+		t.Fatalf("decoded gzip mismatch: err=%v len=%d", err, len(got))
+	}
+
+	// 2. 304 Not Modified and 204 No Content -> no Content-Encoding header, 0 body bytes.
+	for _, tc := range []struct {
+		path string
+		code int
+	}{
+		{"/api/304", http.StatusNotModified},
+		{"/api/204", http.StatusNoContent},
+	} {
+		req := httptest.NewRequest(http.MethodGet, tc.path, nil)
+		req.Header.Set("Accept-Encoding", "gzip")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != tc.code {
+			t.Fatalf("%s expected code %d, got %d", tc.path, tc.code, rec.Code)
+		}
+		if enc := rec.Header().Get("Content-Encoding"); enc != "" {
+			t.Fatalf("%s must not set Content-Encoding, got %q", tc.path, enc)
+		}
+		if rec.Body.Len() != 0 {
+			t.Fatalf("%s must have 0 body bytes, got %d", tc.path, rec.Body.Len())
+		}
+	}
+
+	// 3. HEAD request and .woff2 asset bypass gzip.
+	req = httptest.NewRequest(http.MethodHead, "/api/test", nil)
+	req.Header.Set("Accept-Encoding", "gzip")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if enc := rec.Header().Get("Content-Encoding"); enc != "" {
+		t.Fatalf("HEAD must bypass gzip, got Content-Encoding=%q", enc)
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/fonts/test.woff2", nil)
+	req.Header.Set("Accept-Encoding", "gzip")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if enc := rec.Header().Get("Content-Encoding"); enc != "" || rec.Body.String() != "raw-woff2-bytes" {
+		t.Fatalf(".woff2 must bypass gzip, got enc=%q body=%q", enc, rec.Body.String())
 	}
 }

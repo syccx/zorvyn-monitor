@@ -664,86 +664,6 @@ createApp({
       }
     }
 
-    const triageQueue = computed(() => {
-      const wlMap = watchlistHitMapByAsset.value;
-      const items = [];
-      for (const a of scopedAssets.value) {
-        if (a.ignored || a.is_external_vpn || a.service_state === 'wildcard') continue;
-        if (a.test_status === 'tested_safe' || a.test_status === 'tested_vuln') continue;
-        const wlHits = wlMap[a.id] || [];
-        let priority = 0;
-        let reason = '';
-        let tagCls = '';
-        if (wlHits.length > 0 && a.test_status === '') {
-          priority = 100 + wlHits.length;
-          reason = '通杀命中 · ' + wlHits[0].rule_name;
-          tagCls = 'bg-fuchsia-500/20 text-fuchsia-200 border-fuchsia-500/35';
-        } else if (a.test_status === 'retest') {
-          priority = 90;
-          reason = '已测资产变更 · 待复测';
-          tagCls = 'bg-amber-500/20 text-amber-200 border-amber-500/35';
-        } else if (a.effective_online && (a.asset_tier === 'edge' || a.has_password || (a.host || '').includes(':'))) {
-          priority = 65 + Math.round((a.edge_score || 0) / 5);
-          reason = a.edge_category || '高关注边缘资产';
-          tagCls = 'bg-orange-500/20 text-orange-200 border-orange-500/35';
-        } else if (a.dangling_cname || a.cert_issues) {
-          priority = 55;
-          reason = a.dangling_cname ? '悬空 CNAME 风险' : 'TLS 证书异常';
-          tagCls = 'bg-rose-500/20 text-rose-200 border-rose-500/35';
-        }
-        if (priority > 0) {
-          items.push({ asset: a, priority, reason, tagCls, wlHits });
-        }
-      }
-      items.sort((x, y) => (y.priority - x.priority) || ((y.asset.edge_score || 0) - (x.asset.edge_score || 0)) || x.asset.host.localeCompare(y.asset.host));
-      return items.slice(0, 200);
-    });
-    const triageActive = computed(() => {
-      if (!triageQueue.value.length) return null;
-      const idx = Math.min(Math.max(0, triageSelectedIdx.value), triageQueue.value.length - 1);
-      return triageQueue.value[idx];
-    });
-    watch(triageActive, (item) => {
-      triageNoteDraft.value = item ? (item.asset.notes || '') : '';
-      triageComparePrev.value = false;
-    });
-    function triageStep(delta) {
-      if (!triageQueue.value.length) return;
-      const n = triageQueue.value.length;
-      triageSelectedIdx.value = (triageSelectedIdx.value + delta + n) % n;
-    }
-    async function triageAct(action) {
-      const cur = triageActive.value;
-      if (!cur || triageWorking.value) return;
-      const a = cur.asset;
-      triageWorking.value = true;
-      try {
-        if (action === 'ignore') {
-          await toggleIgnore(a);
-        } else {
-          const payload = { test_status: action };
-          if (triageNoteDraft.value.trim() !== (a.notes || '').trim()) {
-            payload.notes = triageNoteDraft.value.trim();
-          }
-          await apiJSON(`/api/assets/${a.id}/test-status`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(payload),
-          });
-          syncAssetInList({ id: a.id, test_status: action, ...(payload.notes !== undefined ? { notes: payload.notes } : {}), updated_by: operatorName.value || a.updated_by });
-          const label = action === 'tested_safe' ? '已标无漏洞' : (action === 'tested_vuln' ? '已标有发现' : '已标待复测');
-          showToast(`${a.host} ${label}`);
-        }
-        if (triageSelectedIdx.value >= triageQueue.value.length && triageQueue.value.length > 0) {
-          triageSelectedIdx.value = triageQueue.value.length - 1;
-        }
-      } catch (e) {
-        showToast('操作失败：' + e.message, true);
-      } finally {
-        triageWorking.value = false;
-      }
-    }
-
     const capturingShot = computed(() => capturingAssetIds.value.length > 0);
     const reclassifying = ref(false);
     const savingManualCat = ref(false);
@@ -1005,6 +925,86 @@ createApp({
         .sort((a, b) => (b.edge_score || 0) - (a.edge_score || 0))
         .slice(0, 5)
     );
+
+    const triageQueue = computed(() => {
+      const wlMap = watchlistHitMapByAsset.value;
+      const items = [];
+      for (const a of scopedAssets.value) {
+        if (a.ignored || isExternalVPNAsset(a) || a.service_state === 'wildcard') continue;
+        if (a.test_status === 'tested_safe' || a.test_status === 'tested_vuln') continue;
+        const wlHits = wlMap[a.id] || [];
+        let priority = 0;
+        let reason = '';
+        let tagCls = '';
+        if (wlHits.length > 0 && a.test_status === '') {
+          priority = 100 + wlHits.length;
+          reason = '通杀命中 · ' + wlHits[0].rule_name;
+          tagCls = 'bg-fuchsia-500/20 text-fuchsia-200 border-fuchsia-500/35';
+        } else if (a.test_status === 'retest') {
+          priority = 90;
+          reason = '已测资产变更 · 待复测';
+          tagCls = 'bg-amber-500/20 text-amber-200 border-amber-500/35';
+        } else if (isEffectiveOnline(a) && (a.asset_tier === 'edge' || a.has_password || (a.host || '').includes(':'))) {
+          priority = 65 + Math.round((a.edge_score || 0) / 5);
+          reason = a.edge_category || '高关注边缘资产';
+          tagCls = 'bg-orange-500/20 text-orange-200 border-orange-500/35';
+        } else if (a.dangling_cname || a.cert_issues) {
+          priority = 55;
+          reason = a.dangling_cname ? '悬空 CNAME 风险' : 'TLS 证书异常';
+          tagCls = 'bg-rose-500/20 text-rose-200 border-rose-500/35';
+        }
+        if (priority > 0) {
+          items.push({ asset: a, priority, reason, tagCls, wlHits });
+        }
+      }
+      items.sort((x, y) => (y.priority - x.priority) || ((y.asset.edge_score || 0) - (x.asset.edge_score || 0)) || x.asset.host.localeCompare(y.asset.host));
+      return items.slice(0, 200);
+    });
+    const triageActive = computed(() => {
+      if (!triageQueue.value.length) return null;
+      const idx = Math.min(Math.max(0, triageSelectedIdx.value), triageQueue.value.length - 1);
+      return triageQueue.value[idx];
+    });
+    watch(triageActive, (item) => {
+      triageNoteDraft.value = item ? (item.asset.notes || '') : '';
+      triageComparePrev.value = false;
+    });
+    function triageStep(delta) {
+      if (!triageQueue.value.length) return;
+      const n = triageQueue.value.length;
+      triageSelectedIdx.value = (triageSelectedIdx.value + delta + n) % n;
+    }
+    async function triageAct(action) {
+      const cur = triageActive.value;
+      if (!cur || triageWorking.value) return;
+      const a = cur.asset;
+      triageWorking.value = true;
+      try {
+        if (action === 'ignore') {
+          await toggleIgnore(a);
+        } else {
+          const payload = { test_status: action };
+          if (triageNoteDraft.value.trim() !== (a.notes || '').trim()) {
+            payload.notes = triageNoteDraft.value.trim();
+          }
+          await apiJSON(`/api/assets/${a.id}/test-status`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+          });
+          syncAssetInList({ id: a.id, test_status: action, ...(payload.notes !== undefined ? { notes: payload.notes } : {}), updated_by: operatorName.value || a.updated_by });
+          const label = action === 'tested_safe' ? '已标无漏洞' : (action === 'tested_vuln' ? '已标有发现' : '已标待复测');
+          showToast(`${a.host} ${label}`);
+        }
+        if (triageSelectedIdx.value >= triageQueue.value.length && triageQueue.value.length > 0) {
+          triageSelectedIdx.value = triageQueue.value.length - 1;
+        }
+      } catch (e) {
+        showToast('操作失败：' + e.message, true);
+      } finally {
+        triageWorking.value = false;
+      }
+    }
 
     const edgeCategoryLabels = {
       '设备与物联网': '设备与 IoT', '数据库与中间件': '数据库/中间件', '运维与DevOps': '运维/DevOps',
