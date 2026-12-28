@@ -13,6 +13,19 @@ createApp({
     const loading = ref(false);
     const autoRefreshOn = ref(initParams.get('auto') === '1');
     const mobileNavOpen = ref(false);
+    const sidebarCollapsed = ref(typeof localStorage !== 'undefined' && localStorage.getItem('zorvyn_sidebar_collapsed') === '1');
+    const wlRulePanelCollapsed = ref(typeof localStorage !== 'undefined' && localStorage.getItem('zorvyn_wl_panel_collapsed') === '1');
+    const headerToolsOpen = ref(false);
+    const wlMoreMenuOpen = ref(false);
+    const wlRuleSearch = ref('');
+    function toggleSidebarCollapse() {
+      sidebarCollapsed.value = !sidebarCollapsed.value;
+      try { localStorage.setItem('zorvyn_sidebar_collapsed', sidebarCollapsed.value ? '1' : '0'); } catch (_) {}
+    }
+    function toggleWlRulePanel() {
+      wlRulePanelCollapsed.value = !wlRulePanelCollapsed.value;
+      try { localStorage.setItem('zorvyn_wl_panel_collapsed', wlRulePanelCollapsed.value ? '1' : '0'); } catch (_) {}
+    }
     const targets = ref([]);
     const events = ref([]);
     const assets = ref([]);
@@ -160,8 +173,13 @@ createApp({
       return [...s];
     });
     const filteredWatchlistRules = computed(() => {
-      if (watchlistCategoryFilter.value === 'all') return watchlistRules.value;
-      return watchlistRules.value.filter(r => r.category === watchlistCategoryFilter.value);
+      const cat = watchlistCategoryFilter.value;
+      const q = wlRuleSearch.value.trim().toLowerCase();
+      return watchlistRules.value.filter(r => {
+        if (cat !== 'all' && r.category !== cat) return false;
+        if (!q) return true;
+        return [r.name, r.category, r.description, r.probe_path].some(v => String(v || '').toLowerCase().includes(q));
+      });
     });
     const selectedWatchlistRule = computed(() => {
       if (!watchlistSelectedRuleId.value) return null;
@@ -3076,6 +3094,7 @@ ${recentEvs.length ? recentEvs.map(ev => `<tr><td class="mono">${esc(formatShort
         return;
       }
       if (e.key === 'Escape') {
+        if (headerToolsOpen.value || wlMoreMenuOpen.value) { headerToolsOpen.value = false; wlMoreMenuOpen.value = false; return; }
         if (globalSearchOpen.value) { globalSearchOpen.value = false; return; }
         if (eduSuggestions.value.length) { eduSuggestions.value = []; return; }
         if (lightboxShot.value) { lightboxShot.value = ''; return; }
@@ -3125,11 +3144,17 @@ ${recentEvs.length ? recentEvs.map(ev => `<tr><td class="mono">${esc(formatShort
       }
     }
 
+    function onDocClick() {
+      headerToolsOpen.value = false;
+      wlMoreMenuOpen.value = false;
+    }
+
     onMounted(() => {
       refreshAll({ silent: true });
       window.addEventListener('keydown', onGlobalKeydown);
       window.addEventListener('beforeunload', onBeforeUnload);
       window.addEventListener('popstate', onPopState);
+      document.addEventListener('click', onDocClick);
       setTimeout(() => { urlSyncReady = true; syncUrlQuery(); }, 300);
     });
 
@@ -3137,6 +3162,7 @@ ${recentEvs.length ? recentEvs.map(ev => `<tr><td class="mono">${esc(formatShort
       window.removeEventListener('keydown', onGlobalKeydown);
       window.removeEventListener('beforeunload', onBeforeUnload);
       window.removeEventListener('popstate', onPopState);
+      document.removeEventListener('click', onDocClick);
       if (pollTimer) clearInterval(pollTimer);
       if (autoTimer) clearInterval(autoTimer);
       if (wlPollTimer) clearInterval(wlPollTimer);
@@ -3144,6 +3170,7 @@ ${recentEvs.length ? recentEvs.map(ev => `<tr><td class="mono">${esc(formatShort
 
     return {
       activeTab, selectedTargetId, lastRefreshed, toastMsg, toastIsError, loading, autoRefreshOn, mobileNavOpen,
+      sidebarCollapsed, wlRulePanelCollapsed, headerToolsOpen, wlMoreMenuOpen, wlRuleSearch, toggleSidebarCollapse, toggleWlRulePanel,
       isAnyScanning, scopeLabel, navItems, currentHeaderTitle, switchTab, drillIntoTarget, drillKpi,
       targets, targetNameMap, scans, scopedScans,
       kpiTotalAssets, kpiOnlineAssets, kpiRawOnlineAssets, kpiWebVPNCount, kpiIntranetCount, kpiLoginFormCount, kpiEdgeAssets,

@@ -176,39 +176,49 @@
   <div id="app" v-cloak class="flex min-h-screen">
     <div v-if="mobileNavOpen" class="fixed inset-0 bg-black/70 z-40 lg:hidden" @click="mobileNavOpen = false"></div>
     <!-- Left Sidebar -->
-    <aside :class="mobileNavOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'" class="fixed lg:sticky top-0 left-0 z-50 lg:z-20 w-64 sidebar flex flex-col shrink-0 h-screen transition-transform duration-200">
-      <div class="h-16 px-4 flex items-center gap-3 border-b divider shrink-0">
-        <div class="w-9 h-9 rounded-lg bg-gradient-to-br from-emerald-400 to-teal-500 text-slate-950 flex items-center justify-center font-bold text-base shadow-lg shadow-emerald-500/20 shrink-0">
+    <aside :class="[mobileNavOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0', sidebarCollapsed ? 'lg:w-[68px]' : 'w-64 lg:w-[258px]']" class="fixed lg:sticky top-0 left-0 z-50 lg:z-20 w-64 lg:w-[258px] sidebar flex flex-col shrink-0 h-screen transition-all duration-200">
+      <div :class="sidebarCollapsed ? 'lg:px-0 lg:justify-center' : 'px-3.5'" class="h-16 px-3.5 flex items-center gap-2.5 border-b divider shrink-0">
+        <div class="w-9 h-9 rounded-lg bg-gradient-to-br from-emerald-400 to-teal-500 text-slate-950 flex items-center justify-center font-bold text-base shadow-lg shadow-emerald-500/20 shrink-0" :title="sidebarCollapsed ? 'Zorvyn 监控助手' : ''">
           <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10"/><path d="m9 12 2 2 4-4"/></svg>
         </div>
-        <div class="min-w-0 flex-1">
-          <div class="text-base font-semibold tracking-tight text-white truncate">Zorvyn 监控助手</div>
-          <div class="text-xs font-mono text-emerald-400/90">v1.0 · EASM</div>
+        <div :class="sidebarCollapsed ? 'lg:hidden' : ''" class="min-w-0 flex-1">
+          <div class="text-[15px] font-semibold tracking-tight text-white truncate">Zorvyn 监控助手</div>
+          <div class="text-[11px] font-mono text-emerald-400/90">v1.0 · EASM</div>
         </div>
+        <button @click="toggleSidebarCollapse" :class="sidebarCollapsed ? 'lg:hidden' : 'lg:flex'" class="hidden w-7 h-7 shrink-0 items-center justify-center rounded-md text-zinc-400 hover:text-white hover:bg-white/[0.06] cursor-pointer text-xs transition" title="折叠导航栏" aria-label="折叠导航栏">
+          <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m15 18-6-6 6-6"/></svg>
+        </button>
         <button @click="mobileNavOpen = false" class="lg:hidden w-6 h-6 shrink-0 flex items-center justify-center rounded-md text-zinc-400 hover:text-white hover:bg-white/[0.06] cursor-pointer text-xs transition" aria-label="关闭导航">✕</button>
       </div>
 
-      <nav class="flex-1 p-3 space-y-1.5 overflow-y-auto">
+      <nav :class="sidebarCollapsed ? 'lg:px-2' : 'p-2.5'" class="flex-1 p-2.5 space-y-1 overflow-y-auto">
         <button v-for="nav in navItems" :key="nav.key" @click="switchTab(nav.key)"
-          :class="activeTab === nav.key
+          :title="sidebarCollapsed ? nav.label + (nav.badge !== undefined ? ' (' + nav.badge + ')' : '') : ''"
+          :class="[activeTab === nav.key
             ? 'bg-white/[0.08] text-white border-white/10 shadow-sm'
-            : 'text-zinc-300 hover:text-white hover:bg-white/[0.04] border-transparent'"
-          class="w-full flex items-center justify-between px-3.5 py-2.5 rounded-lg text-base font-medium border transition cursor-pointer">
-          <span class="flex items-center gap-3">
-            <span class="w-5 h-5 flex items-center justify-center" :class="activeTab === nav.key ? 'text-emerald-400' : 'text-zinc-400'" v-html="nav.svg"></span>
-            <span>{{ nav.label }}</span>
+            : 'text-zinc-300 hover:text-white hover:bg-white/[0.04] border-transparent', sidebarCollapsed ? 'lg:justify-center lg:px-0' : 'justify-between px-3']"
+          class="relative w-full flex items-center justify-between px-3 py-2 rounded-lg text-[14px] font-medium border transition cursor-pointer">
+          <span :class="sidebarCollapsed ? 'lg:gap-0' : 'gap-2.5'" class="flex items-center gap-2.5 min-w-0">
+            <span class="w-4 h-4 flex items-center justify-center shrink-0" :class="activeTab === nav.key ? 'text-emerald-400' : 'text-zinc-400'" v-html="nav.svg"></span>
+            <span :class="sidebarCollapsed ? 'lg:hidden' : ''" class="whitespace-nowrap truncate">{{ nav.label }}</span>
           </span>
           <span v-if="nav.badge !== undefined"
-            :class="activeTab === nav.key ? 'bg-emerald-500/20 text-emerald-300' : 'bg-white/[0.08] text-zinc-200'"
-            class="text-xs font-mono tabular px-2 py-0.5 rounded-full">{{ nav.badge > 9999 ? (nav.badge / 1000).toFixed(1) + 'k' : nav.badge }}</span>
+            :class="[activeTab === nav.key ? 'bg-emerald-500/20 text-emerald-300' : 'bg-white/[0.08] text-zinc-200', sidebarCollapsed ? 'lg:hidden' : '']"
+            class="text-[11px] font-mono tabular px-1.5 py-0.5 rounded-full shrink-0">{{ nav.badge > 9999 ? (nav.badge / 1000).toFixed(1) + 'k' : nav.badge }}</span>
+          <span v-if="sidebarCollapsed && nav.badge > 0" class="hidden lg:block absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full" :class="activeTab === nav.key ? 'bg-emerald-400' : 'bg-zinc-500'"></span>
         </button>
       </nav>
 
-      <div class="p-4 m-3 rounded-xl bg-white/[0.03] border border-white/[0.06] text-sm space-y-2">
-        <div class="text-xs font-semibold uppercase tracking-wider text-zinc-400">引擎状态</div>
-        <div class="flex justify-between text-zinc-200"><span>被动采集源</span><span class="font-mono text-emerald-400">{{ sourceHealth.freeText }}</span></div>
-        <div class="flex justify-between text-zinc-200" title="国内空间测绘：FOFA · Hunter · Quake（在「插件与设置」中配置 API Key）"><span>测绘 API</span><span class="font-mono" :class="sourceHealth.paidOn > 0 ? 'text-zinc-100' : 'text-zinc-400'">{{ sourceHealth.paidText }}</span></div>
-        <div class="flex justify-between text-zinc-200"><span>最近采集</span><span class="font-mono text-zinc-100 text-xs truncate max-w-[55%]" :title="sourceHealth.lastRunText">{{ sourceHealth.lastRunShort || '暂无记录' }}</span></div>
+      <div :class="sidebarCollapsed ? 'lg:hidden' : ''" class="p-3 m-2.5 rounded-xl bg-white/[0.03] border border-white/[0.06] text-[12px] space-y-1.5">
+        <div class="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">引擎状态</div>
+        <div class="flex justify-between gap-2 text-zinc-200 whitespace-nowrap"><span>被动采集源</span><span class="font-mono text-emerald-400">{{ sourceHealth.freeText }}</span></div>
+        <div class="flex justify-between gap-2 text-zinc-200 whitespace-nowrap" title="国内空间测绘：FOFA · Hunter · Quake（在「插件与设置」中配置 API Key）"><span>测绘 API</span><span class="font-mono" :class="sourceHealth.paidOn > 0 ? 'text-zinc-100' : 'text-zinc-400'">{{ sourceHealth.paidText }}</span></div>
+        <div class="flex justify-between gap-2 text-zinc-200 whitespace-nowrap"><span>最近采集</span><span class="font-mono text-zinc-100 text-[11px] truncate max-w-[55%]" :title="sourceHealth.lastRunText">{{ sourceHealth.lastRunShort || '暂无记录' }}</span></div>
+      </div>
+      <div v-if="sidebarCollapsed" class="hidden lg:flex justify-center py-3 border-t divider shrink-0">
+        <button @click="toggleSidebarCollapse" class="w-9 h-9 flex items-center justify-center rounded-lg text-zinc-400 hover:text-white hover:bg-white/[0.08] cursor-pointer transition" title="展开导航栏" aria-label="展开导航栏">
+          <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m9 18 6-6-6-6"/></svg>
+        </button>
       </div>
     </aside>
 
@@ -273,26 +283,49 @@
           </div>
         </div>
 
-        <div class="flex items-center gap-3 shrink-0 ml-auto">
-          <button @click="editOperatorName" title="设置操作人昵称（协作防撞车，随测试状态/备注自动标记）"
-            class="hidden xl:inline-flex items-center gap-1.5 text-xs border px-2.5 py-1 rounded-full cursor-pointer whitespace-nowrap transition"
-            :class="operatorName ? 'text-indigo-200 border-indigo-500/35 bg-indigo-500/15' : 'text-zinc-400 border-white/[0.08] bg-white/[0.04] hover:text-zinc-200'">
-            <span>👤</span><span>{{ operatorName || '操作人' }}</span>
-          </button>
-          <button @click="toggleAutoRefresh" :class="autoRefreshOn ? 'text-emerald-300 border-emerald-500/30 bg-emerald-500/10' : 'text-zinc-300 border-white/[0.08] bg-white/[0.04]'"
-            title="点击切换自动刷新（开启后每 15 秒刷新；巡检中固定 2 秒刷新）"
-            class="hidden 2xl:inline-flex items-center gap-1.5 text-xs font-mono border px-2.5 py-1 rounded-full cursor-pointer whitespace-nowrap transition">
-            <span class="w-1.5 h-1.5 rounded-full" :class="isAnyScanning || autoRefreshOn ? 'bg-emerald-400 animate-pulse' : 'bg-zinc-400'"></span>
-            {{ isAnyScanning ? '巡检中 · 2s自动刷新' : (autoRefreshOn ? '自动刷新' : '手动刷新') }}<span v-if="lastRefreshed" class="text-zinc-400">· {{ lastRefreshed.slice(0,5) }}</span>
-          </button>
-          <button @click="exportHTMLReport" title="导出当前视角与筛选范围的 HTML 巡检报告" class="px-3 py-1.5 text-sm rounded-lg bg-white/[0.06] hover:bg-white/[0.11] text-emerald-300 border border-emerald-500/25 transition cursor-pointer">导出报告</button>
-          <button @click="manualRefresh" :disabled="loading" title="立即刷新数据" class="px-3 py-1.5 text-sm rounded-lg bg-white/[0.06] hover:bg-white/[0.11] text-zinc-100 border border-white/10 transition cursor-pointer disabled:opacity-50">{{ loading ? '刷新中' : '刷新' }}</button>
-          <button @click="batchTargetModalOpen = true" title="一次粘贴多行「名称,根域名[,分组]」批量建档" class="hidden md:inline-flex px-3 py-1.5 text-sm rounded-lg bg-white/[0.06] hover:bg-white/[0.11] text-zinc-100 border border-white/10 transition cursor-pointer whitespace-nowrap">批量导入</button>
+        <div class="flex items-center gap-2 shrink-0 ml-auto">
+          <div class="hidden sm:inline-flex items-center rounded-full border border-white/[0.08] bg-white/[0.04] p-0.5 text-xs">
+            <button @click="toggleAutoRefresh" :class="autoRefreshOn ? 'text-emerald-300 bg-emerald-500/10' : 'text-zinc-300 hover:text-white'"
+              title="点击切换自动刷新（开启后每 15 秒刷新；巡检中固定 2 秒刷新）"
+              class="inline-flex items-center gap-1.5 font-mono px-2.5 py-1 rounded-full cursor-pointer whitespace-nowrap transition">
+              <span class="w-1.5 h-1.5 rounded-full" :class="isAnyScanning || autoRefreshOn ? 'bg-emerald-400 animate-pulse' : 'bg-zinc-400'"></span>
+              <span>{{ isAnyScanning ? '巡检 · 2s' : (autoRefreshOn ? '自动' : '手动') }}</span>
+              <span v-if="lastRefreshed" class="text-zinc-500">{{ lastRefreshed.slice(0,5) }}</span>
+            </button>
+            <button @click="manualRefresh" :disabled="loading" title="立即刷新数据"
+              class="px-2.5 py-1 rounded-full text-zinc-200 hover:text-white hover:bg-white/[0.08] transition cursor-pointer disabled:opacity-50 whitespace-nowrap">
+              {{ loading ? '刷新中' : '刷新' }}
+            </button>
+          </div>
+          <button @click="manualRefresh" :disabled="loading" title="立即刷新数据" class="sm:hidden px-2.5 py-1.5 text-xs rounded-lg bg-white/[0.06] hover:bg-white/[0.11] text-zinc-100 border border-white/10 transition cursor-pointer disabled:opacity-50">{{ loading ? '…' : '刷新' }}</button>
+
+          <div class="relative" @click.stop>
+            <button @click="headerToolsOpen = !headerToolsOpen; wlMoreMenuOpen = false"
+              class="inline-flex items-center gap-1.5 px-3 py-1.5 text-sm rounded-lg bg-white/[0.06] hover:bg-white/[0.11] text-zinc-100 border border-white/10 transition cursor-pointer whitespace-nowrap">
+              <span v-if="operatorName" class="w-1.5 h-1.5 rounded-full bg-indigo-400" :title="'当前操作人：' + operatorName"></span>
+              <span>工具</span>
+              <svg class="w-3.5 h-3.5 text-zinc-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg>
+            </button>
+            <div v-if="headerToolsOpen" class="absolute right-0 top-full mt-1.5 w-48 bg-[#12141B] border border-white/15 rounded-xl shadow-2xl py-1.5 z-40 text-xs">
+              <button @click="batchTargetModalOpen = true; headerToolsOpen = false" class="w-full text-left px-3.5 py-2 text-zinc-200 hover:bg-white/[0.06] hover:text-white cursor-pointer flex items-center gap-2 transition">
+                <span>批量导入目标</span>
+              </button>
+              <button @click="exportHTMLReport(); headerToolsOpen = false" class="w-full text-left px-3.5 py-2 text-emerald-300 hover:bg-white/[0.06] cursor-pointer flex items-center gap-2 transition">
+                <span>导出 HTML 报告</span>
+              </button>
+              <div class="my-1 border-t divider"></div>
+              <button @click="editOperatorName(); headerToolsOpen = false" class="w-full text-left px-3.5 py-2 text-zinc-300 hover:bg-white/[0.06] hover:text-white cursor-pointer flex items-center justify-between gap-2 transition">
+                <span>操作人</span>
+                <span class="font-mono truncate max-w-[96px]" :class="operatorName ? 'text-indigo-300' : 'text-zinc-500'">{{ operatorName || '未设置' }}</span>
+              </button>
+            </div>
+          </div>
+
           <button @click="openCreateModal" class="px-3.5 py-1.5 text-sm font-semibold rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 shadow-lg shadow-emerald-500/20 transition cursor-pointer whitespace-nowrap">+ 添加目标</button>
         </div>
       </header>
 
-      <div class="flex-1 p-5 space-y-5 w-full">
+      <div class="flex-1 p-4 xl:p-5 space-y-4 w-full">
         <!-- TAB 1: Overview (KPI Strip ONLY shown on Overview!) -->
         <section v-if="activeTab === 'overview'" class="space-y-5">
           <div class="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
@@ -436,24 +469,24 @@
                 </div>
               </div>
 
-              <div class="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 px-5 py-3 bg-white/[0.015] border-t divider text-xs">
+              <div class="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 px-4 py-3 bg-white/[0.015] border-t divider text-xs">
                 <span class="text-zinc-500 text-xs tabular whitespace-nowrap shrink-0">
                   <span v-if="t.scanning" class="text-emerald-300/90">正在巡检…</span>
                   <template v-else-if="t.last_scan_at">上次 <span class="font-mono text-zinc-400">{{ formatShortTime(t.last_scan_at) }}</span></template>
                   <span v-else>尚未巡检</span>
                 </span>
-                <div class="flex flex-wrap items-center gap-1 shrink-0 ml-auto" @click.stop>
-                  <span v-if="!t.enabled" class="px-2 py-1 text-xs rounded-md bg-zinc-800/70 text-zinc-400 whitespace-nowrap">已暂停</span>
-                  <button @click="drillIntoTarget(t.id, 'edge')" class="px-2 py-1.5 text-xs rounded-md text-zinc-300 hover:text-white hover:bg-white/[0.07] transition cursor-pointer whitespace-nowrap">边缘</button>
-                  <button @click="openTargetBriefing(t)" title="按需生成该目标近 7 天巡检简报（优先使用 AI，不可用时自动切换规则汇总）" class="px-2 py-1.5 text-xs rounded-md text-indigo-300/90 hover:text-indigo-200 hover:bg-indigo-500/10 transition cursor-pointer whitespace-nowrap">简报</button>
-                  <button @click="resetBaseline(t.id)" title="清空历史变动并以当前状态重新建立基线（保留星标/备注/测试状态），随后立即扫描" class="px-2 py-1.5 text-xs rounded-md text-sky-300/85 hover:text-sky-200 hover:bg-sky-500/10 transition cursor-pointer whitespace-nowrap">基线</button>
-                  <button @click="openEditModal(t)" class="px-2 py-1.5 text-xs rounded-md text-zinc-300 hover:text-white hover:bg-white/[0.07] transition cursor-pointer whitespace-nowrap">编辑</button>
+                <div class="flex flex-wrap items-center justify-end gap-1 min-w-0 ml-auto" @click.stop>
+                  <span v-if="!t.enabled" class="px-1.5 py-1 text-xs rounded-md bg-zinc-800/70 text-zinc-400 whitespace-nowrap">已暂停</span>
+                  <button @click="drillIntoTarget(t.id, 'edge')" class="px-1.5 py-1 text-xs rounded-md text-zinc-300 hover:text-white hover:bg-white/[0.07] transition cursor-pointer whitespace-nowrap">边缘</button>
+                  <button @click="openTargetBriefing(t)" title="按需生成该目标近 7 天巡检简报（优先使用 AI，不可用时自动切换规则汇总）" class="px-1.5 py-1 text-xs rounded-md text-indigo-300/90 hover:text-indigo-200 hover:bg-indigo-500/10 transition cursor-pointer whitespace-nowrap">简报</button>
+                  <button @click="resetBaseline(t.id)" title="清空历史变动并以当前状态重新建立基线（保留星标/备注/测试状态），随后立即扫描" class="px-1.5 py-1 text-xs rounded-md text-sky-300/85 hover:text-sky-200 hover:bg-sky-500/10 transition cursor-pointer whitespace-nowrap">基线</button>
+                  <button @click="openEditModal(t)" class="px-1.5 py-1 text-xs rounded-md text-zinc-300 hover:text-white hover:bg-white/[0.07] transition cursor-pointer whitespace-nowrap">编辑</button>
                   <template v-if="t.scanning">
-                    <span class="px-2 py-1 text-xs rounded-md bg-emerald-500/10 text-emerald-300 select-none whitespace-nowrap">运行中</span>
-                    <button @click="cancelScan(t.id)" title="立即停止当前巡检任务" class="px-2 py-1 text-xs rounded-md bg-rose-500/15 hover:bg-rose-500/25 text-rose-200 border border-rose-500/30 transition cursor-pointer whitespace-nowrap">停止</button>
+                    <span class="px-1.5 py-1 text-xs rounded-md bg-emerald-500/10 text-emerald-300 select-none whitespace-nowrap">运行中</span>
+                    <button @click="cancelScan(t.id)" title="立即停止当前巡检任务" class="px-1.5 py-1 text-xs rounded-md bg-rose-500/15 hover:bg-rose-500/25 text-rose-200 border border-rose-500/30 transition cursor-pointer whitespace-nowrap">停止</button>
                   </template>
-                  <button v-else @click="triggerScan(t.id)" class="px-2.5 py-1.5 text-xs rounded-md bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 font-medium transition cursor-pointer whitespace-nowrap">立即巡检</button>
-                  <button @click="deleteTarget(t.id)" title="删除该目标" class="px-1.5 py-1.5 text-xs rounded-md text-zinc-500 hover:text-rose-300 hover:bg-rose-500/10 transition cursor-pointer whitespace-nowrap">删除</button>
+                  <button v-else @click="triggerScan(t.id)" class="px-2 py-1 text-xs rounded-md bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 font-medium transition cursor-pointer whitespace-nowrap">立即巡检</button>
+                  <button @click="deleteTarget(t.id)" title="删除该目标" class="px-1.5 py-1 text-xs rounded-md text-zinc-500 hover:text-rose-300 hover:bg-rose-500/10 transition cursor-pointer whitespace-nowrap">删除</button>
                 </div>
               </div>
             </div>
@@ -532,17 +565,16 @@
         </section>
 
         <!-- TAB: Triage Queue ("今日待测工作台") -->
-        <section v-if="activeTab === 'triage'" class="space-y-4">
-          <div class="panel rounded-xl px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h2 class="text-base font-semibold text-white flex items-center gap-2">
-                <span>今日待测工作台</span>
-                <span class="px-2 py-0.5 text-xs font-mono rounded-full bg-emerald-500/15 text-emerald-200 border border-emerald-500/30">队列 {{ triageQueue.length }}</span>
-              </h2>
-              <p class="text-xs text-zinc-400 mt-0.5">按「通杀新命中 → 变更待复测 → 高关注边缘/登录/非标端口 → 证书/接管风险」自动排序，支持快捷键极速清零。</p>
+        <section v-if="activeTab === 'triage'" class="space-y-3.5">
+          <div class="panel rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-2.5">
+            <div class="flex items-center gap-2.5 min-w-0">
+              <h2 class="text-base font-semibold text-white whitespace-nowrap">今日待测工作台</h2>
+              <span class="px-2 py-0.5 text-xs font-mono rounded-full bg-emerald-500/15 text-emerald-200 border border-emerald-500/30 whitespace-nowrap">队列 {{ triageQueue.length }}</span>
+              <span class="w-4 h-4 rounded-full border border-white/15 bg-white/[0.04] text-[10px] text-zinc-400 flex items-center justify-center cursor-help shrink-0"
+                title="按「通杀新命中 → 变更待复测 → 高关注边缘/登录/非标端口 → 证书/接管风险」自动排序，支持快捷键极速清零">?</span>
             </div>
             <div class="flex flex-wrap items-center gap-1.5 text-[11px] font-mono text-zinc-400">
-              <kbd class="px-1.5 py-0.5 rounded bg-white/[0.06] text-zinc-200">J/K</kbd> 上下切
+              <kbd class="px-1.5 py-0.5 rounded bg-white/[0.06] text-zinc-200">J/K</kbd> 上下
               <kbd class="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-200 ml-1">S</kbd> 无漏洞
               <kbd class="px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-200 ml-1">V</kbd> 有发现
               <kbd class="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-200 ml-1">R</kbd> 待复测
@@ -553,11 +585,11 @@
           <div v-if="triageQueue.length === 0" class="panel rounded-xl py-16 text-center text-sm text-zinc-400">
             🎉 当前视角下待测队列已清空！可切到「监控总览」切换其他目标或发起巡检。
           </div>
-          <div v-else class="grid lg:grid-cols-[360px_1fr] gap-4 items-start">
-            <div class="panel rounded-xl overflow-hidden max-h-[72vh] overflow-y-auto divide-y divider">
+          <div v-else class="grid lg:grid-cols-[270px_1fr] xl:grid-cols-[290px_1fr] gap-3.5 items-start">
+            <div class="panel rounded-xl overflow-hidden max-h-[75vh] overflow-y-auto divide-y divider">
               <button v-for="(item, idx) in triageQueue" :key="item.asset.id" @click="triageSelectedIdx = idx"
                 :class="triageActive && triageActive.asset.id === item.asset.id ? 'bg-emerald-500/10 border-l-2 border-l-emerald-400' : 'hover:bg-white/[0.03] border-l-2 border-l-transparent'"
-                class="w-full text-left px-4 py-3 transition cursor-pointer space-y-1">
+                class="w-full text-left px-3 py-2.5 transition cursor-pointer space-y-1">
                 <div class="flex items-center justify-between gap-2">
                   <span class="font-mono text-xs text-emerald-300 truncate">{{ item.asset.host }}</span>
                   <span :class="statusClass(item.asset.status_code)" class="px-1.5 py-0.5 rounded font-mono text-[11px] shrink-0">{{ item.asset.online ? (item.asset.status_code || 'TCP') : '离线' }}</span>
@@ -1424,35 +1456,41 @@
         </section>
 
         <!-- TAB: Watchlist (Universal Component Detection) -->
-        <section v-if="activeTab === 'watchlist'" class="space-y-4">
-          <div class="panel rounded-xl p-5 flex flex-wrap items-center justify-between gap-4">
-            <div>
-              <h2 class="text-lg font-semibold text-white flex items-center gap-2">
-                <span>通杀资产检测</span>
-                <span class="px-2 py-0.5 text-xs font-mono rounded-full bg-fuchsia-500/15 text-fuchsia-200 border border-fuchsia-500/30">
-                  {{ watchlistRules.length }} 条规则 · 命中 {{ watchlistTotalHits }}
-                </span>
-              </h2>
-              <p class="text-xs text-zinc-400 mt-1">
-                支持三层排查：① 全库存量指纹/标题/Favicon/端口秒级筛选（零发包） ② 轻量只读 GET 路径核验（不发送攻击载荷） ③ 巡检新上线组件自动告警（WATCHLIST_MATCH）
-              </p>
+        <section v-if="activeTab === 'watchlist'" class="space-y-3">
+          <div class="panel rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+            <div class="flex items-center gap-2.5 min-w-0">
+              <h2 class="text-base font-semibold text-white whitespace-nowrap">通杀资产检测</h2>
+              <span class="px-2 py-0.5 text-xs font-mono rounded-full bg-fuchsia-500/15 text-fuchsia-200 border border-fuchsia-500/30 whitespace-nowrap">
+                {{ watchlistRules.length }} 规则 · 命中 {{ watchlistTotalHits }}
+              </span>
+              <span class="w-4 h-4 rounded-full border border-white/15 bg-white/[0.04] text-[10px] text-zinc-400 flex items-center justify-center cursor-help shrink-0"
+                title="三层排查：① 存量指纹/标题/Favicon/端口零发包秒筛 ② 轻量只读 GET 路径核验（不发攻击载荷） ③ 巡检新上线组件自动告警（WATCHLIST_MATCH）">?</span>
             </div>
             <div class="flex flex-wrap items-center gap-2">
-              <button @click="wlAdHocOpen = !wlAdHocOpen" class="px-3 py-2 text-xs rounded-lg bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-200 border border-indigo-500/30 cursor-pointer transition">{{ wlAdHocOpen ? '收起试跑' : '临时条件试跑' }}</button>
-              <button @click="startWatchlistSuiteProbe('critical')" :disabled="watchlistProbeStatus.running" class="px-3 py-2 text-xs rounded-lg bg-sky-500/15 hover:bg-sky-500/25 text-sky-200 border border-sky-500/30 cursor-pointer disabled:opacity-50 transition">全套高危体检</button>
-              <button @click="exportWatchlistRulesJSON" class="px-2.5 py-2 text-xs rounded-lg bg-white/[0.05] hover:bg-white/[0.1] text-zinc-200 border border-white/10 cursor-pointer transition">导出规则</button>
-              <label class="px-2.5 py-2 text-xs rounded-lg bg-white/[0.05] hover:bg-white/[0.1] text-zinc-200 border border-white/10 cursor-pointer transition">
-                导入规则
-                <input type="file" accept=".json" @change="importWatchlistRulesFile" class="hidden" />
-              </label>
-              <button @click="resetBuiltinWatchlistRules" title="恢复内置规则默认配置（保留自定义规则）" class="px-2.5 py-2 text-xs rounded-lg bg-white/[0.05] hover:bg-white/[0.1] text-zinc-300 border border-white/10 cursor-pointer transition">恢复默认</button>
-              <button @click="exportWatchlistCSV" class="px-3 py-2 text-xs rounded-lg bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-200 border border-emerald-500/25 cursor-pointer transition">导出命中 CSV</button>
-              <button @click="openCreateWatchlistRule" class="px-3.5 py-2 text-xs font-semibold rounded-lg bg-emerald-400 hover:bg-emerald-300 text-emerald-950 cursor-pointer transition">+ 新建通杀规则</button>
+              <button @click="wlAdHocOpen = !wlAdHocOpen" class="px-3 py-1.5 text-xs rounded-lg bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-200 border border-indigo-500/30 cursor-pointer transition whitespace-nowrap">{{ wlAdHocOpen ? '收起试跑' : '临时试跑' }}</button>
+              <button @click="startWatchlistSuiteProbe('critical')" :disabled="watchlistProbeStatus.running" class="px-3 py-1.5 text-xs rounded-lg bg-sky-500/15 hover:bg-sky-500/25 text-sky-200 border border-sky-500/30 cursor-pointer disabled:opacity-50 transition whitespace-nowrap">全套高危体检</button>
+              <div class="relative" @click.stop>
+                <button @click="wlMoreMenuOpen = !wlMoreMenuOpen; headerToolsOpen = false" class="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs rounded-lg bg-white/[0.05] hover:bg-white/[0.1] text-zinc-200 border border-white/10 cursor-pointer transition whitespace-nowrap">
+                  <span>更多</span>
+                  <svg class="w-3.5 h-3.5 text-zinc-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg>
+                </button>
+                <div v-if="wlMoreMenuOpen" class="absolute right-0 top-full mt-1.5 w-44 bg-[#12141B] border border-white/15 rounded-xl shadow-2xl py-1.5 z-40 text-xs">
+                  <button @click="exportWatchlistCSV(); wlMoreMenuOpen = false" class="w-full text-left px-3.5 py-2 text-emerald-200 hover:bg-white/[0.06] cursor-pointer transition">导出命中 CSV</button>
+                  <button @click="exportWatchlistRulesJSON(); wlMoreMenuOpen = false" class="w-full text-left px-3.5 py-2 text-zinc-200 hover:bg-white/[0.06] cursor-pointer transition">导出规则 JSON</button>
+                  <label class="block w-full text-left px-3.5 py-2 text-zinc-200 hover:bg-white/[0.06] cursor-pointer transition">
+                    导入规则 JSON
+                    <input type="file" accept=".json" @change="importWatchlistRulesFile($event); wlMoreMenuOpen = false" class="hidden" />
+                  </label>
+                  <div class="my-1 border-t divider"></div>
+                  <button @click="resetBuiltinWatchlistRules(); wlMoreMenuOpen = false" title="恢复内置规则默认配置（保留自定义规则）" class="w-full text-left px-3.5 py-2 text-amber-200/90 hover:bg-white/[0.06] cursor-pointer transition">恢复内置默认规则</button>
+                </div>
+              </div>
+              <button @click="openCreateWatchlistRule" class="px-3 py-1.5 text-xs font-semibold rounded-lg bg-emerald-400 hover:bg-emerald-300 text-emerald-950 cursor-pointer transition whitespace-nowrap">+ 新建规则</button>
             </div>
           </div>
 
           <!-- Ad-Hoc Screening Bar -->
-          <div v-if="wlAdHocOpen" class="panel rounded-xl p-4 space-y-3 border border-indigo-500/25">
+          <div v-if="wlAdHocOpen" class="panel rounded-xl p-3.5 space-y-2.5 border border-indigo-500/25">
             <div class="flex flex-wrap items-center justify-between gap-2">
               <span class="text-xs font-semibold text-indigo-200">临时条件试跑（不入库，满意后可一键存为正式告警规则）</span>
               <div class="flex items-center gap-2">
@@ -1477,128 +1515,133 @@
             </div>
           </div>
 
-          <div class="grid xl:grid-cols-[320px_1fr] gap-4 items-start">
-            <!-- Left Rule List -->
-            <div class="panel rounded-xl p-3.5 space-y-3">
-              <div class="flex flex-wrap gap-1.5">
-                <button v-for="cat in watchlistCategories" :key="cat" @click="watchlistCategoryFilter = cat"
-                  :class="watchlistCategoryFilter === cat ? 'bg-emerald-500/20 text-emerald-200 border-emerald-500/35' : 'bg-white/[0.03] text-zinc-400 border-white/[0.06] hover:text-zinc-200'"
-                  class="px-2.5 py-1 text-xs rounded-md border cursor-pointer transition">
-                  {{ cat === 'all' ? '全部类别' : cat }}
+          <div :class="wlRulePanelCollapsed ? 'grid-cols-1' : 'xl:grid-cols-[224px_1fr]'" class="grid gap-3.5 items-start">
+            <!-- Left Compact Collapsible Rule Rail -->
+            <div v-if="!wlRulePanelCollapsed" class="panel rounded-xl p-2.5 space-y-2">
+              <div class="flex items-center gap-1.5">
+                <select v-model="watchlistCategoryFilter" aria-label="筛选规则类别" class="flex-1 min-w-0 px-2.5 py-1.5 text-xs rounded-lg bg-black/40 border border-white/10 text-zinc-200 cursor-pointer focus:outline-none focus:border-emerald-400">
+                  <option v-for="cat in watchlistCategories" :key="cat" :value="cat">{{ cat === 'all' ? '全部类别' : cat }}</option>
+                </select>
+                <button @click="toggleWlRulePanel" title="收起规则栏，释放表格宽度" aria-label="收起规则栏" class="w-7 h-7 shrink-0 flex items-center justify-center rounded-lg bg-white/[0.04] hover:bg-white/[0.1] text-zinc-400 hover:text-white border border-white/[0.08] cursor-pointer transition">
+                  <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m15 18-6-6 6-6"/></svg>
                 </button>
               </div>
+              <input v-model="wlRuleSearch" placeholder="筛规则名 / 路径..." class="w-full px-2.5 py-1 text-xs rounded-md bg-black/40 border border-white/10 text-zinc-100 placeholder-zinc-500 focus:outline-none focus:border-emerald-400" />
               <button @click="selectWatchlistRule(0)"
                 :class="watchlistSelectedRuleId === 0 ? 'bg-fuchsia-500/15 border-fuchsia-500/40 text-white' : 'bg-black/30 border-white/[0.07] text-zinc-300 hover:bg-white/[0.04]'"
-                class="w-full text-left px-3 py-2.5 rounded-lg border transition cursor-pointer flex items-center justify-between gap-2 text-sm">
-                <span class="font-medium">全部启用规则汇总</span>
-                <span class="font-mono text-xs px-2 py-0.5 rounded bg-white/[0.07] text-zinc-200">{{ watchlistTotalHits }}</span>
+                class="w-full text-left px-2.5 py-1.5 rounded-lg border transition cursor-pointer flex items-center justify-between gap-2 text-xs">
+                <span class="font-medium truncate">全部启用规则汇总</span>
+                <span class="font-mono text-[11px] px-1.5 py-0.5 rounded bg-white/[0.07] text-zinc-200 shrink-0">{{ watchlistTotalHits }}</span>
               </button>
-              <div class="space-y-2 max-h-[620px] overflow-y-auto pr-1">
+              <div class="space-y-1 max-h-[68vh] overflow-y-auto pr-0.5">
                 <div v-for="r in filteredWatchlistRules" :key="r.id" @click="selectWatchlistRule(r.id)"
-                  :class="watchlistSelectedRuleId === r.id ? 'bg-emerald-500/10 border-emerald-500/40' : 'bg-black/30 border-white/[0.07] hover:bg-white/[0.03]'"
-                  class="rounded-lg border p-3 cursor-pointer transition space-y-1.5">
-                  <div class="flex items-start justify-between gap-2">
-                    <div class="min-w-0">
-                      <div class="text-sm font-medium text-zinc-100 truncate" :title="r.name">{{ r.name }}</div>
-                      <div class="flex flex-wrap items-center gap-1.5 mt-1 text-[11px]">
-                        <span :class="badgeClass(r.severity)" class="px-1.5 py-0.5 rounded uppercase font-mono">{{ r.severity }}</span>
-                        <span class="text-zinc-400">{{ r.category }}</span>
-                        <span v-if="r.probe_path" class="px-1.5 py-0.5 rounded bg-sky-500/10 text-sky-300 font-mono truncate max-w-[140px]" :title="r.probe_path">GET {{ r.probe_path }}</span>
-                      </div>
-                    </div>
-                    <span class="font-mono text-xs px-2 py-0.5 rounded shrink-0"
+                  :class="watchlistSelectedRuleId === r.id ? 'bg-emerald-500/10 border-emerald-500/40' : 'bg-black/25 border-white/[0.06] hover:bg-white/[0.04]'"
+                  class="rounded-lg border px-2.5 py-2 cursor-pointer transition group space-y-1">
+                  <div class="flex items-center gap-1.5 min-w-0">
+                    <span class="w-1.5 h-1.5 rounded-full shrink-0" :class="r.enabled ? 'bg-emerald-400' : 'bg-zinc-600'" :title="r.enabled ? '已启用' : '已停用'"></span>
+                    <span class="text-xs font-medium truncate flex-1" :class="r.enabled ? 'text-zinc-100' : 'text-zinc-500'" :title="r.name">{{ r.name }}</span>
+                    <span class="font-mono text-[11px] px-1.5 py-0.5 rounded shrink-0"
                       :class="(watchlistCounts[r.id] ?? r.hit_count ?? 0) > 0 ? 'bg-orange-500/20 text-orange-200' : 'bg-white/[0.05] text-zinc-500'">
                       {{ watchlistCounts[r.id] ?? r.hit_count ?? 0 }}
                     </span>
                   </div>
-                  <div class="flex items-center justify-between gap-1 pt-1.5 border-t border-white/[0.05] text-[11px]" @click.stop>
-                    <div class="flex items-center gap-2">
-                      <button @click="toggleWatchlistRuleFlag(r, 'enabled')" :class="r.enabled ? 'text-emerald-300' : 'text-zinc-500'" class="cursor-pointer hover:underline">{{ r.enabled ? '● 已启用' : '○ 已停用' }}</button>
-                      <button @click="toggleWatchlistRuleFlag(r, 'alert_on_match')" :class="r.alert_on_match ? 'text-amber-300' : 'text-zinc-500'" class="cursor-pointer hover:underline">{{ r.alert_on_match ? '告警开' : '告警关' }}</button>
-                    </div>
-                    <div class="flex items-center gap-2">
+                  <div class="flex items-center gap-1.5 text-[11px] min-w-0">
+                    <span :class="badgeClass(r.severity)" class="px-1 py-0 rounded uppercase font-mono text-[10px] shrink-0">{{ r.severity }}</span>
+                    <span class="text-zinc-500 truncate">{{ r.category }}</span>
+                    <span v-if="!r.alert_on_match" class="text-[10px] text-zinc-600 shrink-0" title="告警已关闭">静音</span>
+                    <div class="opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition flex items-center gap-1.5 ml-auto shrink-0" @click.stop>
+                      <button @click="toggleWatchlistRuleFlag(r, 'enabled')" :class="r.enabled ? 'text-zinc-400 hover:text-amber-300' : 'text-emerald-300'" class="cursor-pointer">{{ r.enabled ? '停' : '启' }}</button>
                       <button @click="openEditWatchlistRule(r)" class="text-zinc-400 hover:text-white cursor-pointer">编辑</button>
-                      <button v-if="!r.builtin" @click="deleteWatchlistRule(r)" class="text-rose-400/80 hover:text-rose-300 cursor-pointer">删除</button>
+                      <button v-if="!r.builtin" @click="deleteWatchlistRule(r)" class="text-rose-400/80 hover:text-rose-300 cursor-pointer">删</button>
                     </div>
                   </div>
                 </div>
+                <div v-if="!filteredWatchlistRules.length" class="py-6 text-center text-xs text-zinc-500">无匹配规则</div>
               </div>
             </div>
 
-            <!-- Right Panel: Probe Controls + Matches Table -->
-            <div class="space-y-4 min-w-0">
-              <!-- Active Read-Only Probe Card -->
-              <div v-if="selectedWatchlistRule && selectedWatchlistRule.probe_path" class="panel rounded-xl p-4 space-y-2.5 border border-sky-500/20">
-                <div class="flex flex-wrap items-center justify-between gap-3">
-                  <div class="min-w-0">
-                    <div class="text-sm font-semibold text-white flex flex-wrap items-center gap-2">
-                      <span>{{ selectedWatchlistRule.name }}</span>
-                      <code class="text-xs font-mono px-2 py-0.5 rounded bg-sky-500/15 text-sky-200 border border-sky-500/30">GET {{ selectedWatchlistRule.probe_path }}</code>
-                    </div>
-                    <p class="text-xs text-zinc-400 mt-1">{{ selectedWatchlistRule.description || '针对首页无特征组件发起轻量只读路径核验，命中后自动写入持久化记录。' }}</p>
+            <!-- Right Panel: Rule/Probe Strip + Filters + Matches Table -->
+            <div class="space-y-3 min-w-0">
+              <!-- Unified Single-Row Rule Strip & Probe Progress -->
+              <div v-if="selectedWatchlistRule || watchlistProbeStatus.running || watchlistProbeStatus.checked > 0" class="panel rounded-xl px-4 py-2.5 space-y-2 border border-sky-500/20">
+                <div v-if="selectedWatchlistRule" class="flex flex-wrap items-center justify-between gap-2.5">
+                  <div class="flex flex-wrap items-center gap-2 min-w-0">
+                    <span :class="badgeClass(selectedWatchlistRule.severity)" class="px-1.5 py-0.5 rounded uppercase font-mono text-[10px] shrink-0">{{ selectedWatchlistRule.severity }}</span>
+                    <span class="text-sm font-semibold text-white truncate max-w-[320px]" :title="selectedWatchlistRule.description || selectedWatchlistRule.name">{{ selectedWatchlistRule.name }}</span>
+                    <code v-if="selectedWatchlistRule.probe_path" class="text-xs font-mono px-2 py-0.5 rounded bg-sky-500/15 text-sky-200 border border-sky-500/30 truncate max-w-[260px]" :title="'GET ' + selectedWatchlistRule.probe_path">GET {{ selectedWatchlistRule.probe_path }}</code>
+                    <span v-if="selectedWatchlistRule.description" class="w-4 h-4 rounded-full border border-white/15 bg-white/[0.04] text-[10px] text-zinc-400 flex items-center justify-center cursor-help shrink-0" :title="selectedWatchlistRule.description">?</span>
                   </div>
-                  <div class="flex items-center gap-2 shrink-0">
-                    <button v-if="!watchlistProbeStatus.running" @click="startWatchlistProbe(selectedWatchlistRule)" class="px-3.5 py-2 text-xs font-semibold rounded-lg bg-sky-500/20 hover:bg-sky-500/30 text-sky-200 border border-sky-500/35 cursor-pointer transition">
-                      发起只读路径核验
-                    </button>
-                    <button v-else @click="cancelWatchlistProbe" class="px-3.5 py-2 text-xs font-semibold rounded-lg bg-rose-500/20 hover:bg-rose-500/30 text-rose-200 border border-rose-500/35 cursor-pointer transition">
-                      停止核验
-                    </button>
+                  <div class="flex flex-wrap items-center gap-1.5 shrink-0 text-xs">
+                    <button @click="toggleWatchlistRuleFlag(selectedWatchlistRule, 'alert_on_match')" :class="selectedWatchlistRule.alert_on_match ? 'text-amber-300 border-amber-500/25 bg-amber-500/10' : 'text-zinc-400 border-white/10 bg-white/[0.04]'" class="px-2 py-1 rounded-md border cursor-pointer transition">{{ selectedWatchlistRule.alert_on_match ? '告警开' : '告警关' }}</button>
+                    <button @click="toggleWatchlistRuleFlag(selectedWatchlistRule, 'enabled')" :class="selectedWatchlistRule.enabled ? 'text-emerald-300 border-emerald-500/25 bg-emerald-500/10' : 'text-zinc-400 border-white/10 bg-white/[0.04]'" class="px-2 py-1 rounded-md border cursor-pointer transition">{{ selectedWatchlistRule.enabled ? '已启用' : '已停用' }}</button>
+                    <button @click="openEditWatchlistRule(selectedWatchlistRule)" class="px-2 py-1 rounded-md bg-white/[0.05] hover:bg-white/[0.1] text-zinc-200 border border-white/10 cursor-pointer transition">编辑</button>
+                    <button v-if="selectedWatchlistRule.probe_path && !watchlistProbeStatus.running" @click="startWatchlistProbe(selectedWatchlistRule)" class="px-3 py-1 font-semibold rounded-md bg-sky-500/20 hover:bg-sky-500/30 text-sky-200 border border-sky-500/35 cursor-pointer transition">发起路径核验</button>
+                    <button v-else-if="watchlistProbeStatus.running" @click="cancelWatchlistProbe" class="px-3 py-1 font-semibold rounded-md bg-rose-500/20 hover:bg-rose-500/30 text-rose-200 border border-rose-500/35 cursor-pointer transition">停止核验</button>
                   </div>
                 </div>
-                <div v-if="watchlistProbeStatus.running || watchlistProbeStatus.checked > 0" class="bg-black/40 rounded-lg p-2.5 border border-white/[0.06]">
-                  <div class="flex justify-between text-xs mb-1">
-                    <span class="text-sky-200">
-                      {{ watchlistProbeStatus.running ? '正在核验：' + watchlistProbeStatus.rule_name : '最近核验：' + (watchlistProbeStatus.rule_name || '') + ' (' + (watchlistProbeStatus.finished_at || '') + ')' }}
-                    </span>
-                    <span class="font-mono text-zinc-300">{{ watchlistProbeStatus.checked }}/{{ watchlistProbeStatus.total }} · 命中 <span class="text-orange-300">{{ watchlistProbeStatus.matched }}</span></span>
-                  </div>
-                  <div class="w-full h-1.5 bg-zinc-800 rounded-full overflow-hidden">
+                <div v-if="watchlistProbeStatus.running || watchlistProbeStatus.checked > 0" class="flex items-center gap-3 text-xs pt-0.5">
+                  <span class="text-sky-200 truncate shrink-0 max-w-[260px]">
+                    {{ watchlistProbeStatus.running ? '正在核验：' + watchlistProbeStatus.rule_name : '最近核验：' + (watchlistProbeStatus.rule_name || '') }}
+                  </span>
+                  <div class="flex-1 h-1.5 bg-zinc-800 rounded-full overflow-hidden min-w-[80px]">
                     <div class="h-full bg-sky-400 transition-all" :style="{ width: (watchlistProbeStatus.total > 0 ? Math.round(watchlistProbeStatus.checked * 100 / watchlistProbeStatus.total) : 0) + '%' }"></div>
                   </div>
+                  <span class="font-mono text-zinc-300 shrink-0">{{ watchlistProbeStatus.checked }}/{{ watchlistProbeStatus.total }} · 命中 <span class="text-orange-300">{{ watchlistProbeStatus.matched }}</span></span>
+                  <button v-if="!selectedWatchlistRule && watchlistProbeStatus.running" @click="cancelWatchlistProbe" class="px-2.5 py-0.5 font-semibold rounded bg-rose-500/20 hover:bg-rose-500/30 text-rose-200 border border-rose-500/35 cursor-pointer shrink-0">停止</button>
                 </div>
               </div>
 
               <!-- Filter & Batch Toolbar -->
-              <div class="panel rounded-xl p-3.5 space-y-2.5">
-                <div class="flex flex-wrap items-center gap-2.5">
-                  <input v-model="watchlistQuery" @input="loadWatchlistScan" placeholder="筛选 Host / 学校 / 标题 / 指纹 / Favicon / 依据..." class="px-3 py-1.5 text-xs rounded-lg bg-black/40 border border-white/10 w-72 text-zinc-100 placeholder-zinc-500" />
-                  <select v-model="watchlistTestFilter" @change="loadWatchlistScan" class="filter-select px-3 py-1.5 text-xs rounded-lg bg-black/40 border border-white/10 text-zinc-200 cursor-pointer">
-                    <option value="all">全部测试状态</option>
-                    <option value="untested">仅看未测试</option>
-                    <option value="tested_safe">✓ 已测·无漏洞</option>
-                    <option value="tested_vuln">! 已测·有发现</option>
+              <div class="panel rounded-xl px-3.5 py-2.5 space-y-2">
+                <div class="flex flex-wrap items-center gap-2">
+                  <template v-if="wlRulePanelCollapsed">
+                    <button @click="toggleWlRulePanel" class="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-zinc-200 border border-white/10 cursor-pointer shrink-0 whitespace-nowrap" title="展开左侧规则栏">
+                      <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+                      <span>规则栏</span>
+                    </button>
+                    <select :value="watchlistSelectedRuleId" @change="selectWatchlistRule(Number($event.target.value))" aria-label="切换通杀规则"
+                      class="max-w-[210px] px-2.5 py-1.5 text-xs rounded-lg bg-black/40 border border-white/10 text-zinc-200 cursor-pointer shrink-0">
+                      <option :value="0">全部启用规则 ({{ watchlistTotalHits }})</option>
+                      <option v-for="r in watchlistRules" :key="r.id" :value="r.id">{{ r.name }} ({{ watchlistCounts[r.id] ?? r.hit_count ?? 0 }})</option>
+                    </select>
+                  </template>
+                  <input v-model="watchlistQuery" @input="loadWatchlistScan" placeholder="筛选 Host / 学校 / 标题 / 指纹 / 依据..." class="px-3 py-1.5 text-xs rounded-lg bg-black/40 border border-white/10 flex-1 min-w-[180px] max-w-sm text-zinc-100 placeholder-zinc-500" />
+                  <select v-model="watchlistTestFilter" @change="loadWatchlistScan" class="filter-select px-2.5 py-1.5 text-xs rounded-lg bg-black/40 border border-white/10 text-zinc-200 cursor-pointer">
+                    <option value="all">全部状态</option>
+                    <option value="untested">未测试</option>
+                    <option value="tested_safe">✓ 无漏洞</option>
+                    <option value="tested_vuln">! 有发现</option>
                     <option value="retest">↻ 待复测</option>
                   </select>
                   <label :class="watchlistOnlineOnly ? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-200' : 'bg-black/40 border-white/[0.08] text-zinc-400'" class="chk-pill cursor-pointer rounded-lg border transition select-none">
                     <input type="checkbox" v-model="watchlistOnlineOnly" @change="loadWatchlistScan" class="cursor-pointer" />
-                    <span>仅看有效在线</span>
+                    <span>仅在线</span>
                   </label>
                   <label :class="watchlistHideIgnored ? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-200' : 'bg-black/40 border-white/[0.08] text-zinc-400'" class="chk-pill cursor-pointer rounded-lg border transition select-none">
                     <input type="checkbox" v-model="watchlistHideIgnored" @change="loadWatchlistScan" class="cursor-pointer" />
-                    <span>隐藏已忽略</span>
+                    <span>隐忽略</span>
                   </label>
                   <div class="inline-flex rounded-lg bg-black/40 border border-white/10 p-0.5 text-xs">
-                    <button @click="watchlistViewMode = 'list'" :class="watchlistViewMode === 'list' ? 'bg-white/[0.12] text-white' : 'text-zinc-400'" class="px-2.5 py-1 rounded-md cursor-pointer">明细</button>
-                    <button @click="watchlistViewMode = 'school'" :class="watchlistViewMode === 'school' ? 'bg-white/[0.12] text-white' : 'text-zinc-400'" class="px-2.5 py-1 rounded-md cursor-pointer">按学校聚合</button>
+                    <button @click="watchlistViewMode = 'list'" :class="watchlistViewMode === 'list' ? 'bg-white/[0.12] text-white' : 'text-zinc-400'" class="px-2 py-1 rounded-md cursor-pointer">明细</button>
+                    <button @click="watchlistViewMode = 'school'" :class="watchlistViewMode === 'school' ? 'bg-white/[0.12] text-white' : 'text-zinc-400'" class="px-2 py-1 rounded-md cursor-pointer">按学校</button>
                   </div>
-                  <span class="ml-auto font-mono text-xs text-zinc-400">命中 <span class="text-zinc-100">{{ watchlistMatches.length }}</span> 条</span>
+                  <span class="ml-auto font-mono text-xs text-zinc-400 whitespace-nowrap">命中 <span class="text-zinc-100">{{ watchlistMatches.length }}</span></span>
                 </div>
                 <div v-if="selectedAssetIds.length > 0" class="flex flex-wrap items-center gap-2 text-xs pt-2 border-t divider">
                   <span class="font-semibold text-emerald-300 font-mono">已选 {{ selectedAssetIds.length }} 项</span>
-                  <button @click="batchSetTestStatus('tested_safe')" :disabled="batchWorking" class="px-2.5 py-1.5 text-xs rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-200 border border-emerald-500/30 cursor-pointer disabled:opacity-50">✓ 批量无漏洞</button>
-                  <button @click="batchSetTestStatus('retest')" :disabled="batchWorking" class="px-2.5 py-1.5 text-xs rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 border border-amber-500/30 cursor-pointer disabled:opacity-50">↻ 批量待复测</button>
-                  <button @click="batchAddNotes" :disabled="batchWorking" class="px-2.5 py-1.5 text-xs rounded-lg bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-200 border border-indigo-500/30 cursor-pointer disabled:opacity-50">📝 批量备注</button>
-                  <button @click="copySelectedURLs" class="px-2.5 py-1.5 text-xs rounded-lg bg-white/[0.05] hover:bg-white/[0.1] text-zinc-200 border border-white/10 cursor-pointer">复制 URL</button>
-                  <button @click="exportSelectedURLsTxt" class="px-2.5 py-1.5 text-xs rounded-lg bg-white/[0.05] hover:bg-white/[0.1] text-zinc-200 border border-white/10 cursor-pointer">URL.txt</button>
+                  <button @click="batchSetTestStatus('tested_safe')" :disabled="batchWorking" class="px-2.5 py-1 text-xs rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-200 border border-emerald-500/30 cursor-pointer disabled:opacity-50">✓ 批量无漏洞</button>
+                  <button @click="batchSetTestStatus('retest')" :disabled="batchWorking" class="px-2.5 py-1 text-xs rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 border border-amber-500/30 cursor-pointer disabled:opacity-50">↻ 批量待复测</button>
+                  <button @click="batchAddNotes" :disabled="batchWorking" class="px-2.5 py-1 text-xs rounded-lg bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-200 border border-indigo-500/30 cursor-pointer disabled:opacity-50">📝 批量备注</button>
+                  <button @click="copySelectedURLs" class="px-2.5 py-1 text-xs rounded-lg bg-white/[0.05] hover:bg-white/[0.1] text-zinc-200 border border-white/10 cursor-pointer">复制 URL</button>
+                  <button @click="exportSelectedURLsTxt" class="px-2.5 py-1 text-xs rounded-lg bg-white/[0.05] hover:bg-white/[0.1] text-zinc-200 border border-white/10 cursor-pointer">URL.txt</button>
                   <button @click="selectedAssetIds = []" class="ml-auto text-zinc-400 hover:text-white cursor-pointer">清除选择</button>
                 </div>
               </div>
 
               <!-- Grouped by School View -->
-              <div v-if="watchlistViewMode === 'school'" class="space-y-3">
+              <div v-if="watchlistViewMode === 'school'" class="space-y-2.5">
                 <div v-for="sg in watchlistSchoolGroups" :key="sg.target_id" class="panel rounded-xl overflow-hidden">
-                  <button @click="toggleWlSchool(sg.target_id)" class="w-full px-4 py-3 flex flex-wrap items-center justify-between gap-3 hover:bg-white/[0.03] cursor-pointer text-left">
+                  <button @click="toggleWlSchool(sg.target_id)" class="w-full px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 hover:bg-white/[0.03] cursor-pointer text-left">
                     <div class="flex items-center gap-2.5">
                       <span class="text-sm font-semibold text-white">{{ sg.target_name }}</span>
                       <span class="text-xs font-mono px-2 py-0.5 rounded bg-orange-500/20 text-orange-200">{{ sg.total }} 命中</span>
@@ -1611,12 +1654,12 @@
                     </div>
                   </button>
                   <div v-if="expandedWlSchools.includes(sg.target_id)" class="border-t divider divide-y divider">
-                    <div v-for="m in sg.items" :key="m.rule_id + '-' + m.asset.id" @click="openAssetDetail(m.asset)" class="px-4 py-2.5 hover:bg-white/[0.03] cursor-pointer flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div v-for="m in sg.items" :key="m.rule_id + '-' + m.asset.id" @click="openAssetDetail(m.asset)" class="px-4 py-2 hover:bg-white/[0.03] cursor-pointer flex flex-wrap items-center justify-between gap-2 text-xs">
                       <div class="flex items-center gap-2 min-w-0">
                         <span class="font-mono text-emerald-300">{{ m.asset.host }}</span>
-                        <span :class="badgeClass(m.severity)" class="px-1.5 py-0.5 rounded text-[10px] font-mono uppercase">{{ m.severity }}</span>
-                        <span class="text-zinc-200">{{ m.rule_name }}</span>
-                        <span class="text-zinc-500 truncate max-w-[260px]">{{ m.evidence }}</span>
+                        <span v-if="!selectedWatchlistRule" :class="badgeClass(m.severity)" class="px-1.5 py-0.5 rounded text-[10px] font-mono uppercase">{{ m.severity }}</span>
+                        <span v-if="!selectedWatchlistRule" class="text-zinc-200">{{ m.rule_name }}</span>
+                        <span class="text-zinc-500 truncate max-w-[320px]">{{ m.evidence }}</span>
                       </div>
                       <span v-if="m.asset.test_status" :class="testStatusMeta(m.asset.test_status).cls" class="px-2 py-0.5 rounded-full text-[11px] border">{{ testStatusMeta(m.asset.test_status).label }}</span>
                     </div>
@@ -1625,53 +1668,60 @@
                 <div v-if="!watchlistSchoolGroups.length" class="panel rounded-xl py-12 text-center text-sm text-zinc-500">当前筛选下暂无命中</div>
               </div>
 
-              <!-- Matches Table -->
+              <!-- Matches Table (6-col table-fixed layout: fits 1440px with zero clipping) -->
               <div v-else class="panel rounded-xl overflow-hidden overflow-x-auto">
-                <table class="w-full text-sm text-left">
+                <table class="w-full table-fixed text-sm text-left">
                   <thead class="text-xs border-b divider bg-white/[0.02] text-zinc-400">
                     <tr>
-                      <th class="pl-4 pr-2 py-3 w-[36px]"><input type="checkbox" :checked="isWatchlistAllSelected" @change="toggleWatchlistSelectAll($event.target.checked)" class="accent-emerald-500 cursor-pointer" /></th>
-                      <th class="px-3 py-3">目标 / 学校</th>
-                      <th class="px-3 py-3">Host / 资产</th>
-                      <th class="px-3 py-3 w-[76px]">状态</th>
-                      <th class="px-3 py-3">标题与指纹</th>
-                      <th class="px-3 py-3">命中规则与依据</th>
-                      <th class="px-3 py-3 w-[110px]">测试状态</th>
+                      <th class="pl-3 pr-1 py-2.5 w-[34px]"><input type="checkbox" :checked="isWatchlistAllSelected" @change="toggleWatchlistSelectAll($event.target.checked)" class="accent-emerald-500 cursor-pointer" /></th>
+                      <th class="px-2.5 py-2.5 w-[27%]">资产 / 学校</th>
+                      <th class="px-2 py-2.5 w-[66px]">状态</th>
+                      <th class="px-2.5 py-2.5 w-[25%]">标题与指纹</th>
+                      <th class="px-2.5 py-2.5">{{ selectedWatchlistRule ? '命中依据' : '命中规则与依据' }}</th>
+                      <th class="px-2.5 py-2.5 w-[104px]">测试状态</th>
                     </tr>
                   </thead>
                   <tbody class="divide-y divider">
                     <tr v-for="(m, idx) in watchlistMatches" :key="m.rule_id + '-' + m.asset.id" @click="openAssetDetail(m.asset)" class="hover:bg-white/[0.03] cursor-pointer transition">
-                      <td class="pl-4 pr-2 py-3" @click.stop>
+                      <td class="pl-3 pr-1 py-2.5" @click.stop>
                         <input type="checkbox" :checked="isSelected(m.asset.id)" @click="toggleRowSelect(m.asset.id, idx, $event, watchlistMatchAssetIds.map(id => ({ id })))" class="accent-emerald-500 cursor-pointer" />
                       </td>
-                      <td class="px-3 py-3 text-xs text-zinc-300 whitespace-nowrap">{{ m.target_name || ('#' + m.asset.target_id) }}</td>
-                      <td class="px-3 py-3 font-mono text-xs">
-                        <div class="text-emerald-300">{{ m.asset.host }}</div>
-                        <div v-if="m.asset.favicon_hash" class="text-[11px] text-amber-300/80 mt-0.5">fav: {{ m.asset.favicon_hash }}</div>
-                      </td>
-                      <td class="px-3 py-3"><span :class="statusClass(m.asset.status_code)" class="px-2 py-0.5 rounded font-mono text-xs">{{ m.asset.online ? (m.asset.status_code || 'TCP') : '离线' }}</span></td>
-                      <td class="px-3 py-3 text-xs">
-                        <div class="text-zinc-200 max-w-[260px] truncate" :title="cleanTitle(m.asset.title)">{{ cleanTitle(m.asset.title) || '-' }}</div>
-                        <div v-if="m.asset.tech_stack" class="text-[11px] text-indigo-300 mt-0.5 max-w-[260px] truncate" :title="m.asset.tech_stack">{{ m.asset.tech_stack }}</div>
-                      </td>
-                      <td class="px-3 py-3 text-xs">
-                        <div class="flex flex-wrap items-center gap-1.5">
-                          <span :class="badgeClass(m.severity)" class="px-1.5 py-0.5 rounded text-[10px] font-mono uppercase">{{ m.severity }}</span>
-                          <span class="text-zinc-100 font-medium">{{ m.rule_name }}</span>
-                          <span :class="wlSourceBadge(m.match_source)" class="px-1.5 py-0.5 rounded border text-[10px]">{{ wlSourceLabel(m.match_source) }}</span>
+                      <td class="px-2.5 py-2.5 text-xs min-w-0">
+                        <div class="font-mono text-emerald-300 truncate" :title="m.asset.host">{{ m.asset.host }}</div>
+                        <div class="flex items-center gap-1.5 mt-0.5 text-[11px] text-zinc-400 min-w-0">
+                          <span class="truncate" :title="m.target_name || ('#' + m.asset.target_id)">{{ m.target_name || ('#' + m.asset.target_id) }}</span>
+                          <span v-if="m.asset.favicon_hash" class="font-mono text-amber-300/80 shrink-0" :title="'Favicon Hash: ' + m.asset.favicon_hash">· fav</span>
                         </div>
-                        <div class="text-[11px] text-zinc-400 mt-1 max-w-[340px] truncate" :title="m.evidence">{{ m.evidence }}</div>
                       </td>
-                      <td class="px-3 py-3 text-xs whitespace-nowrap">
-                        <div class="flex items-center gap-1.5" @click.stop>
-                          <span v-if="m.asset.test_status" :class="testStatusMeta(m.asset.test_status).cls" class="px-2 py-0.5 rounded-full text-[11px] border">{{ testStatusMeta(m.asset.test_status).label }}</span>
-                          <span v-else class="text-zinc-500">未测试</span>
-                          <button v-if="m.match_source === 'probe' || m.match_source === 'both'" @click="deleteWatchlistHit(m)" title="清除此条路径核验记录（误报）" class="text-[11px] text-rose-400/80 hover:text-rose-300 cursor-pointer px-1">清误报</button>
+                      <td class="px-2 py-2.5"><span :class="statusClass(m.asset.status_code)" class="px-1.5 py-0.5 rounded font-mono text-xs inline-block">{{ m.asset.online ? (m.asset.status_code || 'TCP') : '离线' }}</span></td>
+                      <td class="px-2.5 py-2.5 text-xs min-w-0">
+                        <div class="text-zinc-200 truncate" :title="cleanTitle(m.asset.title)">{{ cleanTitle(m.asset.title) || '-' }}</div>
+                        <div v-if="m.asset.tech_stack" class="text-[11px] text-indigo-300 mt-0.5 truncate" :title="m.asset.tech_stack">{{ m.asset.tech_stack }}</div>
+                      </td>
+                      <td class="px-2.5 py-2.5 text-xs min-w-0">
+                        <div v-if="selectedWatchlistRule" class="flex items-center gap-1.5 min-w-0">
+                          <span :class="wlSourceBadge(m.match_source)" class="px-1.5 py-0.5 rounded border text-[10px] shrink-0">{{ wlSourceLabel(m.match_source) }}</span>
+                          <span class="text-zinc-300 truncate min-w-0" :title="m.evidence">{{ m.evidence }}</span>
+                        </div>
+                        <template v-else>
+                          <div class="flex items-center gap-1.5 min-w-0">
+                            <span :class="badgeClass(m.severity)" class="px-1.5 py-0.5 rounded text-[10px] font-mono uppercase shrink-0">{{ m.severity }}</span>
+                            <span class="text-zinc-100 font-medium truncate min-w-0" :title="m.rule_name">{{ m.rule_name }}</span>
+                            <span :class="wlSourceBadge(m.match_source)" class="px-1.5 py-0.5 rounded border text-[10px] shrink-0">{{ wlSourceLabel(m.match_source) }}</span>
+                          </div>
+                          <div class="text-[11px] text-zinc-400 mt-0.5 truncate" :title="m.evidence">{{ m.evidence }}</div>
+                        </template>
+                      </td>
+                      <td class="px-2.5 py-2.5 text-xs">
+                        <div class="flex flex-col items-start gap-1" @click.stop>
+                          <span v-if="m.asset.test_status" :class="testStatusMeta(m.asset.test_status).cls" class="px-2 py-0.5 rounded-full text-[11px] border whitespace-nowrap">{{ testStatusMeta(m.asset.test_status).label }}</span>
+                          <span v-else class="text-zinc-500 whitespace-nowrap">未测试</span>
+                          <button v-if="m.match_source === 'probe' || m.match_source === 'both'" @click="deleteWatchlistHit(m)" title="清除此条路径核验记录（误报）" class="text-[11px] text-rose-400/80 hover:text-rose-300 cursor-pointer whitespace-nowrap">清误报</button>
                         </div>
                       </td>
                     </tr>
                     <tr v-if="!watchlistLoading && watchlistMatches.length === 0">
-                      <td colspan="7" class="py-12 text-center text-sm text-zinc-500">当前筛选下未命中任何资产；可切换「仅看有效在线」或在右侧选择规则发起只读路径核验。</td>
+                      <td colspan="6" class="py-12 text-center text-sm text-zinc-500">当前筛选下未命中任何资产；可切换「仅在线」或在上方规则条发起只读路径核验。</td>
                     </tr>
                   </tbody>
                 </table>
