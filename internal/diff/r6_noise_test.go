@@ -25,6 +25,19 @@ func TestR6FilterPreviouslySeenEventsPortInheritsBareHost(t *testing.T) {
 	}
 }
 
+func TestFilterPreviouslySeenEventsKeepsExposureRiskEscalationsAndNewPorts(t *testing.T) {
+	events := []model.AssetEvent{
+		{Host: "redis.example.edu.cn", EventType: model.EventExposureRisk, OldValue: "none", Summary: "未授权访问风险预警: redis.example.edu.cn"},
+		{Host: "www.example.edu.cn:6379", EventType: model.EventExposureRisk, Summary: "高危暴露预警：新发现未授权服务 www.example.edu.cn:6379"},
+		{Host: "old.example.edu.cn", EventType: model.EventExposureRisk, Summary: "高危暴露预警：新发现未授权服务 old.example.edu.cn"},
+	}
+	seen := map[string]bool{"redis.example.edu.cn": true, "www.example.edu.cn": true, "old.example.edu.cn": true}
+	got := FilterPreviouslySeenEvents(events, seen)
+	if len(got) != 2 {
+		t.Fatalf("expected 2 surviving exposure risk events, got %d: %+v", len(got), got)
+	}
+}
+
 func TestR6LiveToGatewayDefaultFlapIsNoisyBut503StillFires(t *testing.T) {
 	prev := []model.Asset{
 		{Host: "gw.example.edu.cn", Online: true, StatusCode: 200, Title: "系统首页", ServiceState: model.ServiceStateLive, IPs: "1.2.3.4"},

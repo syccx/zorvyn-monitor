@@ -132,35 +132,55 @@ func (s *Store) GetAssetByID(id int64) (*model.Asset, error) {
 }
 
 func (s *Store) ToggleAssetIgnore(id int64) (bool, error) {
+	tx, err := s.wdb.Begin()
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
 	var cur int
-	if err := s.db.QueryRow(`SELECT ignored FROM assets WHERE id = ?`, id).Scan(&cur); err != nil {
+	if err := tx.QueryRow(`SELECT ignored FROM assets WHERE id = ?`, id).Scan(&cur); err != nil {
 		return false, err
 	}
-	next := 1
-	if cur == 1 {
-		next = 0
+	if cur == 0 {
+		if _, err := tx.Exec(`UPDATE assets SET ignored = 1, effective_online = 0 WHERE id = ?`, id); err != nil {
+			return false, err
+		}
+		return true, tx.Commit()
 	}
-	if next == 1 {
-
-		_, err := s.wdb.Exec(`UPDATE assets SET ignored = 1, effective_online = 0 WHERE id = ?`, id)
+	if _, err := tx.Exec(`UPDATE assets SET ignored = 0, effective_online = CASE WHEN online = 1 AND COALESCE(service_state,'') IN ('live','auth','banner') AND COALESCE(is_external_vpn, 0) = 0 THEN 1 ELSE 0 END WHERE id = ?`, id); err != nil {
 		return false, err
 	}
-	_, err := s.wdb.Exec(`UPDATE assets SET ignored = 0, effective_online = CASE WHEN online = 1 AND COALESCE(service_state,'') IN ('live','auth','banner') THEN 1 ELSE 0 END WHERE id = ?`, id)
-	return true, err
+	return false, tx.Commit()
 }
 
 func (s *Store) UpdateAssetNotes(id int64, notes string) error {
-	_, err := s.wdb.Exec(`UPDATE assets SET notes = ? WHERE id = ?`, notes, id)
-	return err
+	res, err := s.wdb.Exec(`UPDATE assets SET notes = ? WHERE id = ?`, notes, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
 }
 
 func (s *Store) UpdateAssetTestStatus(id int64, testStatus string, notes *string) error {
+	var (
+		res sql.Result
+		err error
+	)
 	if notes != nil {
-		_, err := s.wdb.Exec(`UPDATE assets SET test_status = ?, notes = ? WHERE id = ?`, testStatus, *notes, id)
+		res, err = s.wdb.Exec(`UPDATE assets SET test_status = ?, notes = ? WHERE id = ?`, testStatus, *notes, id)
+	} else {
+		res, err = s.wdb.Exec(`UPDATE assets SET test_status = ? WHERE id = ?`, testStatus, id)
+	}
+	if err != nil {
 		return err
 	}
-	_, err := s.wdb.Exec(`UPDATE assets SET test_status = ? WHERE id = ?`, testStatus, id)
-	return err
+	if n, _ := res.RowsAffected(); n == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
 }
 
 func (s *Store) GlobalSearchAssets(q string, limit int) ([]model.Asset, error) {
@@ -262,9 +282,9 @@ func (s *Store) UpsertAsset(a *model.Asset) error {
 			has_password = excluded.has_password,
 			banner = excluded.banner,
 			proxy_default = excluded.proxy_default,
-			effective_online = excluded.effective_online,
+			effective_online = CASE WHEN assets.ignored = 1 THEN 0 ELSE excluded.effective_online END,
 			manual_category = CASE WHEN excluded.manual_category != '' OR assets.manual_category = '' THEN excluded.manual_category ELSE assets.manual_category END,
-			manual_tier = CASE WHEN excluded.manual_category != '' OR assets.manual_tier = '' THEN excluded.manual_tier ELSE assets.manual_tier END,
+			manual_tier = CASE WHEN excluded.manual_tier != '' OR assets.manual_tier = '' THEN excluded.manual_tier ELSE assets.manual_tier END,
 			sources = CASE WHEN excluded.sources != '' THEN excluded.sources ELSE assets.sources END
 	`, assetInsertArgs(a)...)
 	return err
@@ -344,9 +364,9 @@ func (s *Store) SaveScanBatch(targetID int64, assets []model.Asset, events []mod
 			service_state = excluded.service_state, risk_tags = excluded.risk_tags,
 			is_external_vpn = excluded.is_external_vpn, gateway_host = excluded.gateway_host,
 			has_password = excluded.has_password, banner = excluded.banner,
-			proxy_default = excluded.proxy_default, effective_online = excluded.effective_online,
+			proxy_default = excluded.proxy_default, effective_online = CASE WHEN assets.ignored = 1 THEN 0 ELSE excluded.effective_online END,
 			manual_category = CASE WHEN excluded.manual_category != '' OR assets.manual_category = '' THEN excluded.manual_category ELSE assets.manual_category END,
-			manual_tier = CASE WHEN excluded.manual_category != '' OR assets.manual_tier = '' THEN excluded.manual_tier ELSE assets.manual_tier END,
+			manual_tier = CASE WHEN excluded.manual_tier != '' OR assets.manual_tier = '' THEN excluded.manual_tier ELSE assets.manual_tier END,
 			miss_count = CASE WHEN excluded.miss_count < 0 THEN assets.miss_count ELSE excluded.miss_count END,
 			dormant = excluded.dormant,
 			last_resolved_at = COALESCE(excluded.last_resolved_at, assets.last_resolved_at),

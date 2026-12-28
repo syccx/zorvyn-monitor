@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/subtle"
 	"embed"
 	"flag"
@@ -29,8 +30,12 @@ func main() {
 	addr := flag.String("addr", "127.0.0.1:8088", "HTTP listen address (默认仅监听本机回环 127.0.0.1；如需局域网访问请显式指定 -addr :8088 并配置 -password)")
 	dbPath := flag.String("db", "zorvyn-monitor.db", "SQLite database file path")
 	concurrency := flag.Int("concurrency", 8, "Max concurrent polite HTTP/DNS probes")
-	password := flag.String("password", "", "Optional Basic Auth password for public VPS deployment")
+	password := flag.String("password", "", "Optional Basic Auth password for public VPS deployment (or set ZORVYN_PASSWORD env var)")
 	flag.Parse()
+	effectivePassword := *password
+	if effectivePassword == "" {
+		effectivePassword = os.Getenv("ZORVYN_PASSWORD")
+	}
 
 	// Register classifiers before any startup backfill / store operation so persisted
 	// classification is always up to date (api.NewServer also sets these idempotently).
@@ -91,10 +96,14 @@ func main() {
 	}
 	// Clean historical invalid-UTF-8 / entity-corrupted titles in place
 	if st.GetSetting("title_sanitize_v1_done") != "1" {
-		if n, err := st.SanitizeStoredTitles(collector.CleanStoredTitle); err == nil && n > 0 {
-			log.Printf("已清洗 %d 条历史乱码/实体未转义标题", n)
+		if n, err := st.SanitizeStoredTitles(collector.CleanStoredTitle); err == nil {
+			if n > 0 {
+				log.Printf("已清洗 %d 条历史乱码/实体未转义标题", n)
+			}
+			_ = st.SetSetting("title_sanitize_v1_done", "1")
+		} else {
+			log.Printf("清洗历史乱码标题失败（下次启动重试）: %v", err)
 		}
-		_ = st.SetSetting("title_sanitize_v1_done", "1")
 	}
 	// One-time offline backfill for discovery & wildcard-baseline precision v4 (classifies 488/squid/baseline as proxy_default etc.)
 	if st.GetSetting("edge_precision_v4_done") != "1" {
@@ -114,9 +123,11 @@ func main() {
 	}
 	// One-time cleanup of legacy orphan assets (target_id not in targets, e.g. target_id=0 rows) and domain-parking mirror placeholders.
 	if st.GetSetting("discovery_noise_v1_done") != "1" {
-		orphanDel, _ := st.CleanupOrphanAssets()
-		parkDel, _ := st.CleanupDomainParkingAssets()
-		_ = st.SetSetting("discovery_noise_v1_done", "1")
+		orphanDel, err1 := st.CleanupOrphanAssets()
+		parkDel, err2 := st.CleanupDomainParkingAssets()
+		if err1 == nil && err2 == nil {
+			_ = st.SetSetting("discovery_noise_v1_done", "1")
+		}
 		if orphanDel > 0 || parkDel > 0 {
 			log.Printf("资产噪声一次性清理完成：清理孤儿资产 %d 条、域名停放镜像占位资产 %d 条", orphanDel, parkDel)
 		}
@@ -125,13 +136,16 @@ func main() {
 	sched.Start(ctx)
 
 	handler := srv.Handler()
-	if *password != "" {
-		handler = basicAuthMiddleware(*password, handler)
-		log.Println("已启用 Web Basic Auth 访问保护 (用户名任意，密码为 -password 参数)")
+	if !isNonLoopbackListen(*addr) && effectivePassword == "" {
+		handler = loopbackHostGuardMiddleware(handler)
+	}
+	if effectivePassword != "" {
+		handler = basicAuthMiddleware(effectivePassword, handler)
+		log.Println("已启用 Web Basic Auth 访问保护 (用户名任意，密码为 -password 参数或 ZORVYN_PASSWORD 环境变量)")
 	}
 	if isNonLoopbackListen(*addr) {
-		if *password == "" {
-			log.Println("⚠️  安全警告：当前监听非本机回环地址且未设置 -password！局域网内任何人均可查看/修改设置与触发扫描，建议立即加 -password 或改回 127.0.0.1:8088")
+		if effectivePassword == "" {
+			log.Println("⚠️  安全警告：当前监听非本机回环地址且未设置 -password / ZORVYN_PASSWORD！局域网内任何人均可查看/修改设置与触发扫描，建议立即设置密码或改回 127.0.0.1:8088")
 		} else {
 			log.Println("提示：监听非回环地址，已通过 Basic Auth 保护；跨公网访问请额外置于 HTTPS 反向代理之后")
 		}
@@ -162,7 +176,7 @@ func main() {
 		cancel()
 		select {
 		case <-shutdownDone:
-		case <-time.After(25 * time.Second):
+		case <-time.After(35 * time.Second):
 		}
 	}()
 
@@ -175,8 +189,24 @@ func main() {
 	}
 	log.Printf("Zorvyn 监控助手已启动: http://%s (DB: %s)", net.JoinHostPort(displayHost, displayPort), *dbPath)
 	if err := httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-		log.Fatalf("server error: %v", err)
+		log.Printf("server error: %v", err)
 	}
+}
+
+// loopbackHostGuardMiddleware prevents DNS rebinding attacks against an unauthenticated loopback server.
+func loopbackHostGuardMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		host := r.Host
+		if h, _, err := net.SplitHostPort(host); err == nil {
+			host = h
+		}
+		host = strings.ToLower(strings.Trim(strings.TrimSpace(host), "[]"))
+		if host != "127.0.0.1" && host != "localhost" && host != "::1" {
+			http.Error(w, "Forbidden: invalid Host header", http.StatusForbidden)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func isNonLoopbackListen(addr string) bool {
@@ -198,9 +228,11 @@ func isNonLoopbackListen(addr string) bool {
 }
 
 func basicAuthMiddleware(password string, next http.Handler) http.Handler {
+	want := sha256.Sum256([]byte(password))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, pass, ok := r.BasicAuth()
-		if !ok || subtle.ConstantTimeCompare([]byte(pass), []byte(password)) != 1 {
+		got := sha256.Sum256([]byte(pass))
+		if !ok || subtle.ConstantTimeCompare(got[:], want[:]) != 1 {
 			w.Header().Set("WWW-Authenticate", `Basic realm="Zorvyn Monitor"`)
 			http.Error(w, "Unauthorized", http.StatusUnauthorized)
 			return

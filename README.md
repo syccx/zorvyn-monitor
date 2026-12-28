@@ -50,7 +50,7 @@
 - **标题编码与图标指纹增强**：自动识别并转码 GB18030/GBK、Big5、UTF-16、Windows-1252，修复 UTF-8 乱码与 HTML 实体（`&amp;`/`&nbsp;` 双重转义），按 rune 安全截断；Favicon 优先从 HTML `<link rel="icon">` 解析（兼容属性顺序、相对路径、`data:` 内联 base64），拒绝把伪 200 HTML 错误页当图标哈希。
 - **浏览器请求特征与 UA 复测**：默认携带 Chrome UA、`Accept`、`Accept-Language` 请求头；遇到 412/418/429 或疑似 WAF/挑战页（可配置 `enable_ua_recheck`，默认开启）自动以完整浏览器指纹复测一次。
 - **确定性非标端口与非 Web 服务探测**：
-  - 非标端口按「星标 > 在线 > IP 扇出小 > 域名字典序」确定性排序，支持 `port_scan_level`（`standard` 10 端口 / `extended` 20 端口）与 `port_scan_host_limit`（默认 120）；同 `IP:port` 先做一次 TCP 预检去重，开放后再做 HTTP Host 虚拟主机探测与 HTTPS 回退。
+  - 非标端口按「星标 > 在线 > IP 扇出小 > 域名字典序」确定性排序，支持 `port_scan_level`（`standard` 30 端口 / `extended` 48 端口）、`port_scan_host_limit`（范围 `10~500`，默认 `120`）与 `port_vhost_limit`（范围 `1~32`，默认 `24`）；同 `IP:port` 先做一次 TCP 预检去重，开放后再做 HTTP Host 虚拟主机探测与 HTTPS 回退。
   - 非 Web 只读握手探测（`enable_banner_probe`，**默认关闭**，仅限已获授权目标）：支持 `21(FTP)`、`22(SSH)`、`3306(MySQL)`、`3389(RDP)`、`6379(Redis)` 协议 Banner 提取；发现 Redis `PING` 返回 `+PONG`（未授权可执行命令）标记 `unauth_risk` 并触发 **`EXPOSURE_RISK`（critical）** 事件与 Webhook，MySQL/RDP 等敏感服务暴露产生提示。
 - **站群异类与 WebVPN 外部映射过滤**：自动识别站群中的「异类」框架/应用（标签 `outlier`）；识别 WebVPN 编码的外部互联网网站映射（如 `app-xxx-com-s-111.tsgvpn...`），不计入自有资产总数、有效在线与边缘资产 KPI，不触发新资产刷屏告警和自动截图。
 - **内网映射暴露专题**：识别返回 483「内网资源访问提示 / 请使用 VPN」的内网映射资产，打上 `intranet_exposed` 标签并归入「内网映射暴露」专属分类与独立查询接口（`GET /api/assets/intranet-exposed`）。
@@ -73,7 +73,7 @@
 ## 快速开始
 
 ### 环境要求
-- Go 1.22+（推荐 Go 1.24+）
+- Go 1.26+（与 `go.mod` 一致）
 - 本地已安装 Microsoft Edge 或 Google Chrome（仅视觉快照功能需要）
 
 ### 编译与运行
@@ -107,15 +107,19 @@ go build -o zorvyn-monitor .
 | `-addr` | `127.0.0.1:8088` | HTTP 监听地址；默认仅本机可访问。显式改为 `:8088` / `0.0.0.0` 等非回环地址且未设 `-password` 时，启动日志会输出醒目安全告警 |
 | `-db` | `zorvyn-monitor.db` | SQLite 数据库文件路径 |
 | `-concurrency` | `8` | 并发探测协程数（建议 `16`~`24`） |
-| `-password` | `""` | 可选 Web Basic Auth 访问密码（局域网/公网暴露时强烈建议开启） |
+| `-password` | `""` | 可选 Web Basic Auth 访问密码（也支持环境变量 `ZORVYN_PASSWORD`，优先推荐环境变量避免进程列表泄露；局域网/公网暴露时强烈建议开启） |
+
+### 新增核心功能与接口说明
+- **全局跨目标搜索**：顶部常驻搜索框（快捷键 `Ctrl + K`），调用 `GET /api/search?q=<keyword>` 跨全部授权目标检索域名 / IP / 标题 / 备注并返回 Top 30。
+- **测试状态标记与列表外显**：通过 `POST /api/assets/{id}/test-status`（支持 `tested_safe` / `tested_vuln` / `retest`）标记并外显彩色徽章与备注摘要，配合台账/边缘筛选栏一键过滤未测试资产。
+- **FOFA 自定义端点**：设置页支持配置 `fofa_url`（默认 `https://fofa.info`，兼容如 `fofa.icu` 等自定义端点）与 `fofa_max_pages`，并提供 `POST /api/fofa/test` 连通性验证（错误自动脱敏 API Key）。
 
 ### 安全与接口约定（本轮审计加固）
-- **本机跨站写保护（CSRF）**：非 GET/HEAD/OPTIONS 请求若携带跨站 `Origin` 或 `Sec-Fetch-Site: cross-site` 会被 403 拦截，防止本机浏览器访问恶意网页时误改本机 `127.0.0.1` 监控配置；`curl`/脚本不带这两个头不受影响。收到 `SIGINT` / `SIGTERM`（或控制台关闭信号）会优雅关闭 HTTP 并等待在途巡检收尾，不会在半途把未探完的资产误判批量离线。
-- **设置密钥脱敏**：`GET /api/settings` 不再返回明文密钥（`fofa_key`、`hunter_key`、`quake_key`、`ai_api_key`、`digest_webhook_secret` 返回 `""`），同时附带 `<key>_configured: true/false` 标记是否已配置；`PUT /api/settings` 传入 `""` 或占位符 `__ZORVYN_SECRET_KEPT__` 时自动保留原密钥，传新值才轮换。前端输入框在已配置时显示「已配置（留空保持不变）」。
-- **测试接口防密钥外带**：`POST /api/fofa/test`、`POST /api/ai/test` 使用已保存 Key 时，要求请求携带的 `base_url` / `ai_base_url` 与已保存接口同源（协议+主机+端口一致），否则返回 400，杜绝把已保存 Key 发往第三方地址。
-- **目标根域名校验**：`POST /api/targets` 及存储层 `CreateTarget` 只接受纯域名（如 `example.edu.cn`），拒绝 URL 协议头、端口、路径、IP 地址与非法字符；更新目标时保持原根域名不可被误改。
-- **巡检并发去重与生命周期**：同一目标同时只允许一轮巡检，重复触发 `POST /api/targets/{id}/scan` 返回 **409**（目标不存在返回 404）。每个目标巡检使用独立的 Collector 配置副本，互不污染配置。
-- **视觉快照安全**：截图前校验目标 URL（仅允许 http/https，禁止回环 `127.x`/`localhost` 与链路本地云元数据 `169.254.169.254`；授权内网段仍可截图）；启用 Chromium 沙箱（移除 `--no-sandbox`）；截图文件名追加哈希后缀避免特殊字符碰撞。
+- **本机跨站写保护（CSRF）与 DNS Rebinding 防护**：非 GET/HEAD/OPTIONS 请求若携带跨站 `Origin` 或 `Sec-Fetch-Site: cross-site` 会被 403 拦截；默认无密码监听回环地址时校验 `Host` 白名单（`127.0.0.1` / `localhost` / `[::1]`），防范 DNS Rebinding 绕过。收到 `SIGINT` / `SIGTERM` 会优雅关闭 HTTP 并等待在途巡检收尾（最长 35s 宽限）。
+- **设置与目标密钥脱敏**：`GET /api/settings` 对 `fofa_key`、`hunter_key`、`quake_key`、`otx_key`、`ai_api_key`、`digest_webhook_secret` 返回 `""` 并附带 `<key>_configured` 标记，同时脱敏 `source_proxy` 内嵌密码；`GET /api/targets`（及 `POST`/`PUT`）不再返回明文 `webhook_secret`，改由 `webhook_secret_configured` 标记。`PUT /api/settings`、`POST /api/digest/send` 与 `PUT /api/targets/{id}` 在更换接口地址/Webhook URL 而未提供新密钥时自动清除旧密钥，防止密钥外带。
+- **测试接口防密钥外带**：`POST /api/fofa/test`、`POST /api/ai/test`、`POST /api/digest/send` 使用已保存 Key 时，强制要求请求接口地址与已保存地址同源（协议+主机+端口一致），否则返回 400。
+- **请求体与静态文件防护**：全局写接口启用 `http.MaxBytesReader`（常规 1 MiB，`POST /api/edu/import` 4 MiB 且限制单次 5,000 行）；自定义字典路径 `prefix_wordlist_file` 限制在 `wordlists/` 目录内；`/screenshots/` 仅允许单段常规 `.png` 文件访问，禁止目录列举与符号链接。
+- **SSRF 防护与无头截图安全**：`edu.ResolveDomain` 拒绝内网/回环/云元数据地址且禁用跨协议重定向；`ai.Client` 与 `notifier` 拦截链路本地云元数据地址并禁用重定向；无头截图使用 `ResolveRealIPs` 绕过 TUN Fake-IP 误杀、Linux `root` 自动启用 `--no-sandbox`、超时/取消时连同子进程树一并终止。
 - **Webhook 官方加签与重试**：飞书按官方规范在请求 **JSON body** 中携带 `timestamp` 与 `sign`（HMAC-SHA256 key 为 `timestamp + "\n" + secret`、空消息签名后 base64）；钉钉将 `timestamp` 与 `sign` 放入 URL query（HMAC key 为 secret，base64 后 URL 编码）。渠道按 URL 主机名识别（`feishu.cn`/`larksuite.com`/`oapi.dingtalk.com`），带密推送遇网络错误、HTTP 429 或 5xx 自动重试一次（每次重算签名）。
 - **事件服务端检索与分页**：`GET /api/events?paged=1` 支持 `page_size`、`offset`、`target_id`、`event_type`、`severity`、`q`（转义 `%`/`_` 字面匹配）并返回 `{"events": [...], "total": N}`；不带 `paged=1` 时保持返回 JSON 数组，另支持 `before_id` 游标翻页。
 - **时间语义与清理准确性**：所有时间列统一以规范 UTC 格式存储（首次启动自动无损归一化历史 `+0800 CST m=...` 混合格式，避免 8 小时时区错位）。`last_seen_at` 严格表示「最后一次实际探活在线时间」（探测失败但 DNS 仍解析成功不会刷新它），「清理离线资产」按 `last_seen_at` 阈值清理，且永不删除星标、已忽略及 `wildcard` 泛解析占位资产。

@@ -147,4 +147,16 @@ func TestEdgeStorePersistenceAndManualOverride(t *testing.T) {
 	if !ignored.Ignored {
 		t.Fatal("expected ignored flag set")
 	}
+	if ignored.EffectiveOnline {
+		t.Fatal("expected BatchIgnoreSimilar to clear effective_online")
+	}
+	// ToggleAssetIgnore must return the NEW ignored state (false when un-ignoring, true when ignoring)
+	nextState, err := st.ToggleAssetIgnore(wafID)
+	if err != nil || nextState {
+		t.Fatalf("expected ToggleAssetIgnore to return false when un-ignoring, got %v err=%v", nextState, err)
+	}
+	nextState, err = st.ToggleAssetIgnore(wafID)
+	if err != nil || !nextState {
+		t.Fatalf("expected ToggleAssetIgnore to return true when ignoring, got %v err=%v", nextState, err)
+	}
 }

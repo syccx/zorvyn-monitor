@@ -65,20 +65,16 @@ func TestRateGateSpacingAndCancellation(t *testing.T) {
 	}
 }
 
-func TestIP138EdgeIPsExcludesDeadEdgeAndPrioritizesVerified(t *testing.T) {
+func TestIP138EdgeIPsExcludesReservedAndDuplicates(t *testing.T) {
 	edges := ip138EdgeIPs(context.Background())
-	if len(edges) == 0 {
-		t.Fatal("expected non-empty edge list")
-	}
-	for i, ip := range edges {
-		if ip == "192.0.2.253" {
-			t.Fatalf("dead edge 192.0.2.253 must not be in edge list: %v", edges)
+	seen := make(map[string]bool)
+	for _, ip := range edges {
+		if isReservedOrFakeIP138(ip) {
+			t.Fatalf("reserved/fake IP %s must not be in edge list: %v", ip, edges)
 		}
-		if i > 0 && (edges[i-1] == ip) {
+		if seen[ip] {
 			t.Fatalf("duplicate edge %s in %v", ip, edges)
 		}
-	}
-	if edges[0] != "198.51.100.103" {
-		t.Fatalf("expected verified healthy edge first, got %v", edges)
+		seen[ip] = true
 	}
 }

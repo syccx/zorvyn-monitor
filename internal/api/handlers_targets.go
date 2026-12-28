@@ -32,16 +32,17 @@ func (s *Server) handleListTargets(w http.ResponseWriter, r *http.Request) {
 	}
 	type targetView struct {
 		model.Target
-		Scanning        bool                    `json:"scanning"`
-		Progress        *scheduler.ScanProgress `json:"progress,omitempty"`
-		AssetCount      int                     `json:"asset_count"`
-		OnlineCount     int                     `json:"online_count"`
-		RawOnlineCount  int                     `json:"raw_online_count"`
-		EdgeCount       int                     `json:"edge_count"`
-		Events24h       int                     `json:"events_24h"`
-		IntranetCount   int                     `json:"intranet_count"`
-		WebVPNCount     int                     `json:"webvpn_count"`
-		ProxyNoiseCount int                     `json:"proxy_noise_count"`
+		WebhookSecretConfigured bool                    `json:"webhook_secret_configured"`
+		Scanning                bool                    `json:"scanning"`
+		Progress                *scheduler.ScanProgress `json:"progress,omitempty"`
+		AssetCount              int                     `json:"asset_count"`
+		OnlineCount             int                     `json:"online_count"`
+		RawOnlineCount          int                     `json:"raw_online_count"`
+		EdgeCount               int                     `json:"edge_count"`
+		Events24h               int                     `json:"events_24h"`
+		IntranetCount           int                     `json:"intranet_count"`
+		WebVPNCount             int                     `json:"webvpn_count"`
+		ProxyNoiseCount         int                     `json:"proxy_noise_count"`
 	}
 	summaries, err := s.store.GetTargetSummaries()
 	if err != nil {
@@ -57,7 +58,9 @@ func (s *Server) handleListTargets(w http.ResponseWriter, r *http.Request) {
 		if t.Category == "edu" && t.EduType == "" {
 			t.EduType = edu.ClassifyEduType(t.Name)
 		}
-		tv := targetView{Target: t, Scanning: s.scheduler.IsRunning(t.ID), Progress: s.scheduler.GetProgress(t.ID)}
+		hasSecret := strings.TrimSpace(t.WebhookSecret) != ""
+		t.WebhookSecret = ""
+		tv := targetView{Target: t, WebhookSecretConfigured: hasSecret, Scanning: s.scheduler.IsRunning(t.ID), Progress: s.scheduler.GetProgress(t.ID)}
 		if sum, ok := summaries[t.ID]; ok {
 			tv.AssetCount = sum.AssetCount
 			tv.OnlineCount = sum.OnlineCount
@@ -74,11 +77,15 @@ func (s *Server) handleListTargets(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleCreateTarget(w http.ResponseWriter, r *http.Request) {
-	var t model.Target
-	if err := json.NewDecoder(r.Body).Decode(&t); err != nil {
+	var body struct {
+		model.Target
+		Enabled *bool `json:"enabled"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeErr(w, 400, "invalid JSON body")
 		return
 	}
+	t := body.Target
 	dom, err := store.ValidateRootDomain(t.RootDomain)
 	if err != nil {
 		writeErr(w, 400, err.Error())
@@ -89,12 +96,21 @@ func (s *Server) handleCreateTarget(w http.ResponseWriter, r *http.Request) {
 	if t.Name == "" {
 		t.Name = t.RootDomain
 	}
-	t.Enabled = true
+	if body.Enabled != nil {
+		t.Enabled = *body.Enabled
+	} else {
+		t.Enabled = true
+	}
 	if err := s.store.CreateTarget(&t); err != nil {
 		writeErr(w, 400, err.Error())
 		return
 	}
-	writeJSON(w, 201, t)
+	hasSecret := strings.TrimSpace(t.WebhookSecret) != ""
+	t.WebhookSecret = ""
+	writeJSON(w, 201, struct {
+		model.Target
+		WebhookSecretConfigured bool `json:"webhook_secret_configured"`
+	}{Target: t, WebhookSecretConfigured: hasSecret})
 }
 
 func (s *Server) handleUpdateTarget(w http.ResponseWriter, r *http.Request) {
@@ -108,21 +124,40 @@ func (s *Server) handleUpdateTarget(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "invalid JSON")
 		return
 	}
+	existing, err := s.store.GetTarget(id)
+	if err != nil {
+		writeErr(w, 404, "target not found")
+		return
+	}
 	req.ID = id
 	req.Name = strings.TrimSpace(req.Name)
 	if req.Name == "" {
-		if existing, err := s.store.GetTarget(id); err == nil {
-			req.Name = existing.Name
-		}
+		req.Name = existing.Name
 	}
-	if existing, err := s.store.GetTarget(id); err == nil {
-		req.RootDomain = existing.RootDomain
+	req.RootDomain = existing.RootDomain
+	req.Category = existing.Category
+	req.EduType = existing.EduType
+	req.EduVulns = existing.EduVulns
+	req.LastScanAt = existing.LastScanAt
+	req.CreatedAt = existing.CreatedAt
+	inSecret := strings.TrimSpace(req.WebhookSecret)
+	if inSecret == "" || inSecret == store.MaskedSecretPlaceholder {
+		if strings.TrimSpace(req.WebhookURL) == strings.TrimSpace(existing.WebhookURL) {
+			req.WebhookSecret = existing.WebhookSecret
+		} else {
+			req.WebhookSecret = ""
+		}
 	}
 	if err := s.store.UpdateTarget(&req); err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	writeJSON(w, 200, req)
+	hasSecret := strings.TrimSpace(req.WebhookSecret) != ""
+	req.WebhookSecret = ""
+	writeJSON(w, 200, struct {
+		model.Target
+		WebhookSecretConfigured bool `json:"webhook_secret_configured"`
+	}{Target: req, WebhookSecretConfigured: hasSecret})
 }
 
 func (s *Server) handleDeleteTarget(w http.ResponseWriter, r *http.Request) {

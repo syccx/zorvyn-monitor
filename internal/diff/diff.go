@@ -2,6 +2,7 @@ package diff
 
 import (
 	"fmt"
+	"math"
 	"net"
 	"regexp"
 	"strings"
@@ -184,6 +185,8 @@ func Compare(targetID int64, prevList []model.Asset, currList []model.Asset) []m
 	now := time.Now()
 	var events []model.AssetEvent
 	var offlineEvents []model.AssetEvent
+	offlineCurrIndex := make(map[string]int)
+	offlinePrevSnap := make(map[string]model.Asset)
 
 	for i := range currList {
 		curr := &currList[i]
@@ -246,43 +249,32 @@ func Compare(targetID int64, prevList []model.Asset, currList []model.Asset) []m
 		// 1. Online <-> Offline transition (with DNS-uncertainty & 2-round debounce)
 		if !curr.Online {
 			if curr.DNSUncertain {
-				// Transient resolver timeout: preserve previous online state and fields.
-				curr.Online = prev.Online
-				curr.IPs = prev.IPs
-				curr.Scheme = prev.Scheme
-				curr.StatusCode = prev.StatusCode
-				curr.Title = prev.Title
-				curr.DOMHash = prev.DOMHash
-				curr.Server = prev.Server
-				curr.CertIssuer = prev.CertIssuer
-				curr.CertNotAfter = prev.CertNotAfter
-				curr.MissCount = prev.MissCount
-				curr.ServiceState = prev.ServiceState
-				curr.EffectiveOnline = prev.EffectiveOnline
-				curr.Banner = prev.Banner
-				curr.ProxyDefault = prev.ProxyDefault
-				curr.IsExternalVPN = prev.IsExternalVPN
+				// Transient resolver timeout: preserve full previous online snapshot and fields.
+				savedSources := curr.Sources
+				savedLastResolved := curr.LastResolvedAt
+				*curr = prev
+				curr.DNSUncertain = true
+				if savedSources != "" {
+					curr.Sources = savedSources
+				}
+				if savedLastResolved != nil {
+					curr.LastResolvedAt = savedLastResolved
+				}
 			} else {
 				curr.MissCount = prev.MissCount + 1
 				if prev.Online && curr.MissCount < 2 {
-					// First consecutive miss: grace period, keep logically online.
+					// First consecutive miss: grace period, keep full previous snapshot logically online.
+					miss := curr.MissCount
+					savedSources := curr.Sources
+					*curr = prev
+					curr.MissCount = miss
 					curr.Online = true
-					curr.Scheme = prev.Scheme
-					curr.StatusCode = prev.StatusCode
-					curr.Title = prev.Title
-					curr.DOMHash = prev.DOMHash
-					curr.Server = prev.Server
-					curr.ServiceState = prev.ServiceState
-					curr.EffectiveOnline = prev.EffectiveOnline
-					curr.Banner = prev.Banner
-					curr.ProxyDefault = prev.ProxyDefault
-					curr.IsExternalVPN = prev.IsExternalVPN
+					if savedSources != "" {
+						curr.Sources = savedSources
+					}
 				} else {
 					curr.ServiceState = model.ServiceStateOffline
 					curr.EffectiveOnline = false
-					// Keep the last known service fingerprint on an offline row so
-					// the operator can still see what this host used to run
-					// (e.g. "HTTP 200 NSFOCUS OSMS") instead of an empty "0 / -" row.
 					if prev.StatusCode != 0 {
 						curr.StatusCode = prev.StatusCode
 					}
@@ -295,11 +287,13 @@ func Compare(targetID int64, prevList []model.Asset, currList []model.Asset) []m
 					if curr.Server == "" {
 						curr.Server = prev.Server
 					}
-					if prev.Online && !isNoisyState(&prev) {
+					if prev.Online && !isNonBusinessNewState(&prev) {
 						oldDesc := fmt.Sprintf("HTTP %d", prev.StatusCode)
 						if prev.Banner != "" || prev.Scheme == "tcp" {
 							oldDesc = prev.TechStack
 						}
+						offlineCurrIndex[curr.Host] = i
+						offlinePrevSnap[curr.Host] = prev
 						offlineEvents = append(offlineEvents, model.AssetEvent{
 							TargetID:  targetID,
 							Host:      curr.Host,
@@ -315,7 +309,7 @@ func Compare(targetID int64, prevList []model.Asset, currList []model.Asset) []m
 			}
 		} else {
 			curr.MissCount = 0
-			if !prev.Online && !isNoisyState(curr) && !isNonBusinessServiceState(prev.ServiceState) {
+			if !prev.Online && !isNonBusinessNewState(curr) && !isNonBusinessServiceState(prev.ServiceState) {
 				events = append(events, model.AssetEvent{
 					TargetID:  targetID,
 					Host:      curr.Host,
@@ -373,7 +367,8 @@ func Compare(targetID int64, prevList []model.Asset, currList []model.Asset) []m
 		if prev.Online && curr.Online && curr.Title != "" && prev.Title != curr.Title && !isNoisyTransition(&prev, curr) {
 			if NormalizeTitle(prevTitle) == NormalizeTitle(curr.Title) {
 				curr.Title = prevTitle
-			} else if pendingTitle == curr.Title {
+				pendingTitle = ""
+			} else if pendingTitle != "" && NormalizeTitle(pendingTitle) == NormalizeTitle(curr.Title) {
 				events = append(events, model.AssetEvent{
 					TargetID:  targetID,
 					Host:      curr.Host,
@@ -457,18 +452,29 @@ func Compare(targetID int64, prevList []model.Asset, currList []model.Asset) []m
 				Host:      curr.Host,
 				EventType: model.EventExposureRisk,
 				Severity:  "critical",
+				OldValue:  "none",
 				NewValue:  curr.Banner,
 				Summary:   fmt.Sprintf("未授权访问风险预警: %s 可无认证执行命令 (%s)", curr.Host, curr.Banner),
 				CreatedAt: now,
 			})
 		}
 
-		// 7. TLS Certificate expiring within 14 days
+		// 7. TLS Certificate expiring within 14 days (alert only on bucket crossing against prev.LastSeenAt)
 		if curr.CertNotAfter != nil {
-			daysLeft := int(time.Until(*curr.CertNotAfter).Hours() / 24)
-			wasSafe := prev.CertNotAfter == nil || int(time.Until(*prev.CertNotAfter).Hours()/24) > 14
-			isThreshold := daysLeft == 14 || daysLeft == 7 || daysLeft == 3 || daysLeft <= 1
-			if daysLeft >= 0 && daysLeft <= 14 && (wasSafe || isThreshold) {
+			daysLeft := int(math.Floor(curr.CertNotAfter.Sub(now).Hours() / 24))
+			prevDaysLeft := 999
+			if prev.CertNotAfter != nil {
+				ref := prev.LastSeenAt
+				if ref.IsZero() {
+					ref = now
+				}
+				prevDaysLeft = int(math.Floor(prev.CertNotAfter.Sub(ref).Hours() / 24))
+			}
+			crossedBucket := (prevDaysLeft > 14 && daysLeft <= 14) ||
+				(prevDaysLeft > 7 && daysLeft <= 7) ||
+				(prevDaysLeft > 3 && daysLeft <= 3) ||
+				(prevDaysLeft > 1 && daysLeft <= 1)
+			if daysLeft >= 0 && daysLeft <= 14 && crossedBucket {
 				events = append(events, model.AssetEvent{
 					TargetID:  targetID,
 					Host:      curr.Host,
@@ -489,6 +495,12 @@ func Compare(targetID int64, prevList []model.Asset, currList []model.Asset) []m
 		hosts := make([]string, 0, len(offlineEvents))
 		for _, e := range offlineEvents {
 			hosts = append(hosts, e.Host)
+			// Roll back burst hosts to previous online snapshot so DNS recovery doesn't emit a 20+ ASSET_ONLINE storm.
+			if idx, ok := offlineCurrIndex[e.Host]; ok {
+				if prevSnap, ok2 := offlinePrevSnap[e.Host]; ok2 {
+					currList[idx] = prevSnap
+				}
+			}
 		}
 		events = append(events, model.AssetEvent{
 			TargetID:  targetID,
@@ -566,31 +578,39 @@ func emptyFallback(s, fb string) string {
 	return s
 }
 
-// FilterPreviouslySeenEvents drops NEW_ASSET / EXPOSURE_RISK events for hosts that
-// have already been observed in earlier scans (present in seen). This blocks the
-// "passive source flapped / pre-persist filter flapped -> backfill NEW_ASSET next
-// round" class of false alerts while keeping genuinely never-seen hosts alerting.
+// FilterPreviouslySeenEvents drops NEW_ASSET (and brand-new-host EXPOSURE_RISK)
+// events for hosts that have already been observed in earlier scans (present in seen).
+// Rule 6b risk escalations on existing tracked assets and newly discovered exposed
+// non-standard ports (host:port) are never suppressed.
 func FilterPreviouslySeenEvents(events []model.AssetEvent, seen map[string]bool) []model.AssetEvent {
 	if len(events) == 0 || len(seen) == 0 {
 		return events
 	}
 	out := events[:0]
 	for _, e := range events {
-		alreadySeen := seen[e.Host]
-		if !alreadySeen && (e.EventType == model.EventNewAsset || e.EventType == model.EventExposureRisk) {
-			// A host whose bare 80/443 name was already observed in an earlier scan is not a
-			// brand-new asset when a scanner later enumerates one of its non-standard ports
-			// (e.g. shared NAT vhosts rotating into the top-N per-IP:port quota). Only alert
-			// NEW_ASSET when the hostname itself was never seen before.
-			eh := e.Host
-			if idx := strings.LastIndexByte(eh, ':'); idx > 0 && strings.Contains(eh[:idx], ".") {
-				if bare := eh[:idx]; seen[bare] {
-					alreadySeen = true
+		switch e.EventType {
+		case model.EventNewAsset:
+			alreadySeen := seen[e.Host]
+			if !alreadySeen {
+				eh := e.Host
+				if idx := strings.LastIndexByte(eh, ':'); idx > 0 && strings.Contains(eh[:idx], ".") {
+					if seen[eh[:idx]] {
+						alreadySeen = true
+					}
 				}
 			}
-		}
-		if (e.EventType == model.EventNewAsset || e.EventType == model.EventExposureRisk) && alreadySeen {
-			continue
+			if alreadySeen {
+				continue
+			}
+		case model.EventExposureRisk:
+			// Never suppress Rule 6b risk escalations on existing assets.
+			if e.OldValue == "none" || strings.HasPrefix(e.Summary, "未授权访问风险预警:") {
+				break
+			}
+			// Do not inherit bare-host seen status for newly opened exposed ports (host:port).
+			if seen[e.Host] {
+				continue
+			}
 		}
 		out = append(out, e)
 	}

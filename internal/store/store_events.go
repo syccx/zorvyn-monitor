@@ -17,7 +17,9 @@ func (s *Store) CleanupOldEvents(days int) (int64, error) {
 		return 0, err
 	}
 	deleted, _ := res.RowsAffected()
-	_, _ = s.wdb.Exec(`VACUUM`)
+	if deleted > 0 {
+		_, _ = s.wdb.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
+	}
 	return deleted, nil
 }
 
@@ -99,7 +101,7 @@ func (s *Store) InsertEvent(e *model.AssetEvent) error {
 	return nil
 }
 
-const notIgnoredEventCond = `COALESCE((SELECT a.ignored FROM assets a WHERE a.target_id = asset_events.target_id AND a.host = asset_events.host LIMIT 1), 0) = 0`
+const notIgnoredEventCond = `NOT EXISTS (SELECT 1 FROM assets a WHERE a.target_id = asset_events.target_id AND a.host = asset_events.host AND a.ignored = 1)`
 
 func (s *Store) ListEvents(targetID int64, limit int) ([]model.AssetEvent, error) {
 	evs, _, err := s.ListEventsFiltered(EventFilter{TargetID: targetID, Limit: limit})
@@ -228,13 +230,13 @@ func (s *Store) ListEventsSince(targetID int64, since time.Time, limit int) ([]m
 // from flooding the change timeline.
 func (s *Store) HasEventSince(targetID int64, host string, et model.EventType, within time.Duration) (bool, error) {
 	cutoff := time.Now().Add(-within)
-	var n int
-	err := s.db.QueryRow(`SELECT COUNT(1) FROM asset_events WHERE target_id = ? AND host = ? AND event_type = ? AND created_at >= ?`,
-		targetID, host, string(et), dbTime(cutoff)).Scan(&n)
+	var exists bool
+	err := s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM asset_events WHERE target_id = ? AND host = ? AND event_type = ? AND created_at >= ?)`,
+		targetID, host, string(et), dbTime(cutoff)).Scan(&exists)
 	if err != nil {
 		return false, err
 	}
-	return n > 0, nil
+	return exists, nil
 }
 
 // ListEventsByHost returns the most recent events of one host.

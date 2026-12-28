@@ -1,7 +1,9 @@
 package api
 
 import (
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
@@ -52,6 +54,9 @@ func (s *Server) handleListEvents(w http.ResponseWriter, r *http.Request) {
 	if paged {
 
 		pageSize, _ := strconv.Atoi(q.Get("page_size"))
+		if pageSize <= 0 {
+			pageSize = limit
+		}
 		if pageSize <= 0 || pageSize > 200 {
 			pageSize = 24
 		}
@@ -162,7 +167,11 @@ func (s *Server) handleToggleStar(w http.ResponseWriter, r *http.Request) {
 	}
 	starred, err := s.store.ToggleAssetStar(id)
 	if err != nil {
-		writeErr(w, 500, err.Error())
+		if errors.Is(err, sql.ErrNoRows) {
+			writeErr(w, 404, "asset not found")
+			return
+		}
+		writeErr(w, 500, "internal database error")
 		return
 	}
 	writeJSON(w, 200, map[string]bool{"starred": starred})
@@ -176,7 +185,11 @@ func (s *Server) handleToggleIgnore(w http.ResponseWriter, r *http.Request) {
 	}
 	ignored, err := s.store.ToggleAssetIgnore(id)
 	if err != nil {
-		writeErr(w, 500, err.Error())
+		if errors.Is(err, sql.ErrNoRows) {
+			writeErr(w, 404, "asset not found")
+			return
+		}
+		writeErr(w, 500, "internal database error")
 		return
 	}
 	writeJSON(w, 200, map[string]bool{"ignored": ignored})
@@ -196,7 +209,11 @@ func (s *Server) handleUpdateNotes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.store.UpdateAssetNotes(id, strings.TrimSpace(body.Notes)); err != nil {
-		writeErr(w, 500, err.Error())
+		if errors.Is(err, sql.ErrNoRows) {
+			writeErr(w, 404, "asset not found")
+			return
+		}
+		writeErr(w, 500, "internal database error")
 		return
 	}
 	writeJSON(w, 200, map[string]string{"status": "saved"})
@@ -227,7 +244,11 @@ func (s *Server) handleUpdateTestStatus(w http.ResponseWriter, r *http.Request) 
 		body.Notes = &trimmed
 	}
 	if err := s.store.UpdateAssetTestStatus(id, body.TestStatus, body.Notes); err != nil {
-		writeErr(w, 500, err.Error())
+		if errors.Is(err, sql.ErrNoRows) {
+			writeErr(w, 404, "asset not found")
+			return
+		}
+		writeErr(w, 500, "internal database error")
 		return
 	}
 	writeJSON(w, 200, map[string]string{"test_status": body.TestStatus})
@@ -251,27 +272,45 @@ func (s *Server) handleGlobalSearch(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleCleanup(w http.ResponseWriter, r *http.Request) {
-	days, _ := strconv.Atoi(r.URL.Query().Get("days"))
-	if days <= 0 {
-		days = 30
+	days := 30
+	if raw := strings.TrimSpace(r.URL.Query().Get("days")); raw != "" {
+		v, err := strconv.Atoi(raw)
+		if err != nil || v <= 0 {
+			writeErr(w, 400, "invalid days parameter")
+			return
+		}
+		days = v
 	}
 	deleted, err := s.store.CleanupOldEvents(days)
 	if err != nil {
-		writeErr(w, 500, err.Error())
+		writeErr(w, 500, "internal database error")
 		return
 	}
 	writeJSON(w, 200, map[string]any{"deleted": deleted, "days": days})
 }
 
 func (s *Server) handleCleanupOffline(w http.ResponseWriter, r *http.Request) {
-	targetID, _ := strconv.ParseInt(r.URL.Query().Get("target_id"), 10, 64)
-	days, err := strconv.Atoi(r.URL.Query().Get("days"))
-	if err != nil || days < 0 {
-		days = 0
+	var targetID int64
+	if raw := strings.TrimSpace(r.URL.Query().Get("target_id")); raw != "" {
+		v, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || v < 0 {
+			writeErr(w, 400, "invalid target_id parameter")
+			return
+		}
+		targetID = v
+	}
+	var days int
+	if raw := strings.TrimSpace(r.URL.Query().Get("days")); raw != "" {
+		v, err := strconv.Atoi(raw)
+		if err != nil || v < 0 {
+			writeErr(w, 400, "invalid days parameter")
+			return
+		}
+		days = v
 	}
 	deleted, err := s.store.CleanupOfflineAssets(targetID, days)
 	if err != nil {
-		writeErr(w, 500, err.Error())
+		writeErr(w, 500, "internal database error")
 		return
 	}
 	writeJSON(w, 200, map[string]any{"deleted_offline": deleted, "days": days, "target_id": targetID})
@@ -314,7 +353,11 @@ func (s *Server) handleUpdateClassification(w http.ResponseWriter, r *http.Reque
 	}
 	a, err := s.store.UpdateAssetManualCategory(id, body.ManualTier, body.ManualCategory)
 	if err != nil {
-		writeErr(w, 500, err.Error())
+		if errors.Is(err, sql.ErrNoRows) {
+			writeErr(w, 404, "asset not found")
+			return
+		}
+		writeErr(w, 500, "internal database error")
 		return
 	}
 	writeJSON(w, 200, a)

@@ -2,6 +2,7 @@ package notifier
 
 import (
 	"bytes"
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
@@ -9,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -111,13 +113,16 @@ func SignTargetURL(rawURL, secret string, now time.Time) string {
 	if secret == "" || !isDingTalkURL(rawURL) {
 		return rawURL
 	}
-	tsMs := strconv.FormatInt(now.UnixMilli(), 10)
-	sign := url.QueryEscape(dingTalkSign(tsMs, secret))
-	sep := "?"
-	if strings.Contains(rawURL, "?") {
-		sep = "&"
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return rawURL
 	}
-	return rawURL + sep + "timestamp=" + tsMs + "&sign=" + sign
+	tsMs := strconv.FormatInt(now.UnixMilli(), 10)
+	q := u.Query()
+	q.Set("timestamp", tsMs)
+	q.Set("sign", dingTalkSign(tsMs, secret))
+	u.RawQuery = q.Encode()
+	return u.String()
 }
 
 // buildWebhookContent returns the shared title and Markdown-ish body lines used by all channels.
@@ -156,21 +161,20 @@ func SendWebhookWithOptions(webhookURL, secret string, target model.Target, even
 	}
 
 	title, mdBody := buildWebhookContent(target, events)
-	return postWithRetry(webhookURL, secret, func(now time.Time) (string, any) {
+	return postWithRetry(context.Background(), webhookURL, func(now time.Time) (string, any) {
 		return buildSignedPayload(webhookURL, secret, title, mdBody, events, now)
 	})
 }
 
-// validWebhookURL rejects anything that is not an http(s) endpoint (e.g. leftovers of
-// the removed wecom://app scheme) before any request is attempted.
+// validWebhookURL rejects non-http(s) endpoints or missing hostnames before any request is attempted.
 func validWebhookURL(webhookURL string) error {
 	raw := strings.TrimSpace(webhookURL)
 	if raw == "" {
 		return fmt.Errorf("未配置 Webhook 地址")
 	}
-	lower := strings.ToLower(raw)
-	if !strings.HasPrefix(lower, "http://") && !strings.HasPrefix(lower, "https://") {
-		return fmt.Errorf("Webhook 地址格式不正确（需以 http:// 或 https:// 开头）")
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
+		return fmt.Errorf("Webhook 地址格式不正确（需为有效的 http:// 或 https:// 地址）")
 	}
 	return nil
 }
@@ -179,13 +183,18 @@ func validWebhookURL(webhookURL string) error {
 // supported channel. Unlike SendWebhookWithOptions it never lays out raw events, so the
 // message stays short and readable regardless of how many changes happened.
 func SendRendered(webhookURL, secret string, title, body string) error {
+	return SendRenderedContext(context.Background(), webhookURL, secret, title, body)
+}
+
+// SendRenderedContext is the context-aware variant of SendRendered.
+func SendRenderedContext(ctx context.Context, webhookURL, secret string, title, body string) error {
 	if strings.TrimSpace(webhookURL) == "" || strings.TrimSpace(body) == "" {
 		return nil
 	}
 	if err := validWebhookURL(webhookURL); err != nil {
 		return err
 	}
-	return postWithRetry(webhookURL, secret, func(now time.Time) (string, any) {
+	return postWithRetry(ctx, webhookURL, func(now time.Time) (string, any) {
 		return buildSignedPayload(webhookURL, secret, title, body, nil, now)
 	})
 }
@@ -250,8 +259,35 @@ func buildSignedPayload(webhookURL, secret, title, mdBody string, events []model
 }
 
 var (
-	notifyHTTPClient = &http.Client{Timeout: 10 * time.Second}
-	retryBackoff     = 600 * time.Millisecond
+	notifyDialer     = &net.Dialer{Timeout: 8 * time.Second}
+	notifyHTTPClient = &http.Client{
+		Timeout: 10 * time.Second,
+		Transport: &http.Transport{
+			TLSHandshakeTimeout:   8 * time.Second,
+			ResponseHeaderTimeout: 10 * time.Second,
+			IdleConnTimeout:       30 * time.Second,
+			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+				host, port, err := net.SplitHostPort(addr)
+				if err != nil {
+					return nil, err
+				}
+				ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+				if err != nil || len(ips) == 0 {
+					return nil, fmt.Errorf("webhook host lookup failed: %s", host)
+				}
+				for _, ip := range ips {
+					if ip.IP.IsLinkLocalUnicast() || ip.IP.IsLinkLocalMulticast() || ip.IP.IsUnspecified() || ip.IP.IsMulticast() {
+						return nil, fmt.Errorf("webhook endpoint resolved to disallowed address: %s", ip.IP.String())
+					}
+				}
+				return notifyDialer.DialContext(ctx, network, net.JoinHostPort(ips[0].IP.String(), port))
+			},
+		},
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	retryBackoff = 600 * time.Millisecond
 )
 
 type retryableError struct {
@@ -264,14 +300,21 @@ func (e *retryableError) Unwrap() error { return e.err }
 
 // postWithRetry posts a payload with signature freshness on every attempt, retrying once
 // on network errors, HTTP 429 or HTTP 5xx (never on 4xx or provider-side message rejection).
-func postWithRetry(webhookURL, secret string, build func(time.Time) (string, any)) error {
+func postWithRetry(ctx context.Context, webhookURL string, build func(time.Time) (string, any)) error {
 	var lastErr error
 	for attempt := 0; attempt < 2; attempt++ {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		if attempt > 0 {
-			time.Sleep(retryBackoff)
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(retryBackoff):
+			}
 		}
 		finalURL, payload := build(time.Now())
-		err := sendPayload(webhookURL, finalURL, payload)
+		err := sendPayload(ctx, webhookURL, finalURL, payload)
 		if err == nil {
 			return nil
 		}
@@ -285,17 +328,25 @@ func postWithRetry(webhookURL, secret string, build func(time.Time) (string, any
 }
 
 // sendPayload posts a pre-built channel payload to finalURL and validates the provider response.
-func sendPayload(webhookURL, finalURL string, payload any) error {
+func sendPayload(ctx context.Context, webhookURL, finalURL string, payload any) error {
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return err
 	}
-	resp, err := notifyHTTPClient.Post(finalURL, "application/json", bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, finalURL, bytes.NewReader(body))
 	if err != nil {
-		return &retryableError{err: err, retry: true}
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := notifyHTTPClient.Do(req)
+	if err != nil {
+		return &retryableError{err: err, retry: ctx.Err() == nil}
 	}
 	defer resp.Body.Close()
-	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+	respBody, readErr := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+	if readErr != nil {
+		return &retryableError{err: fmt.Errorf("failed reading webhook response: %w", readErr), retry: true}
+	}
 	if resp.StatusCode >= 300 {
 		retry := resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500
 		return &retryableError{err: fmt.Errorf("webhook returned status %d", resp.StatusCode), retry: retry}
@@ -382,12 +433,4 @@ func truncateUTF8Bytes(s string, maxBytes int) string {
 		cut--
 	}
 	return string(b[:cut]) + suffix
-}
-
-func snippet(b []byte) string {
-	r := []rune(strings.TrimSpace(string(b)))
-	if len(r) > 120 {
-		return string(r[:120]) + "..."
-	}
-	return string(r)
 }

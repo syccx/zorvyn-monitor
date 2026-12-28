@@ -20,7 +20,7 @@ createApp({
     const eventsLoadingMore = ref(false);
     const eventServerTotal = ref(0);
 
-    const pluginCfg = ref({ fofa_url: '', fofa_email: '', fofa_key: '', fofa_max_pages: 6, otx_key: '', enable_legacy_passive: false, passive_timeout_sec: 30, subfinder_timeout_sec: 90, port_vhost_limit: 12, disable_port_history: false, extra_ports_csv: '', prefix_wordlist_file: '', hunter_key: '', quake_key: '', enable_extra_ports: true, auto_screenshot: true, daily_digest_hour: 9, digest_webhook_url: '', source_proxy: '', port_scan_level: 'standard', port_scan_host_limit: 120, enable_banner_probe: false, enable_ua_recheck: true, ai_enabled: false, ai_base_url: '', ai_api_key: '', ai_model: '', ai_extra_prompt: '', ai_scan_summary: true });
+    const pluginCfg = ref({ fofa_url: '', fofa_email: '', fofa_key: '', fofa_max_pages: 6, otx_key: '', enable_legacy_passive: false, passive_timeout_sec: 30, subfinder_timeout_sec: 90, port_vhost_limit: 24, disable_port_history: false, extra_ports_csv: '', prefix_wordlist_file: '', hunter_key: '', quake_key: '', enable_extra_ports: true, auto_screenshot: true, daily_digest_hour: 9, digest_webhook_url: '', source_proxy: '', port_scan_level: 'standard', port_scan_host_limit: 120, enable_banner_probe: false, enable_ua_recheck: true, ai_enabled: false, ai_base_url: '', ai_api_key: '', ai_model: '', ai_extra_prompt: '', ai_scan_summary: true });
     const defaultEdgeCategories = ['设备与物联网', '数据库与中间件', '运维与DevOps', '测试与旧系统', 'VPN与远程接入', '关键业务入口', '非标端口服务', '云托管与存储', '业务应用系统', '二级单位与附属', '内网映射暴露'];
     const defaultServiceStates = [
       { key: 'live', label: '正常业务' }, { key: 'auth', label: '认证保护' }, { key: 'intranet_published', label: '内网映射受限' },
@@ -911,6 +911,7 @@ createApp({
       try {
         const offset = Math.max(0, (eventPage.value - 1) * 24);
         const p = buildEventQueryParams(offset, 24);
+        p.set('page_size', '24');
         p.set('paged', '1');
         const res = await apiJSON('/api/events?' + p.toString());
         if (mySeq !== eventsReqSeq) return;
@@ -1483,11 +1484,19 @@ createApp({
       try {
         const { ok, total } = await runBatch(list, async (a) => {
           await apiJSON(`/api/assets/${a.id}/ignore`, { method: 'POST' });
-          syncAssetInList({ id: a.id, ignored: ignore });
+          if (ignore) {
+            syncAssetInList({ id: a.id, ignored: true, effective_online: false });
+          } else {
+            syncAssetInList({ id: a.id, ignored: false });
+          }
         });
         showToast(`批量操作完成：${ok}/${total} 条已${ignore ? '忽略' : '恢复告警'}`, ok < total);
         selectedAssetIds.value = [];
-        await refreshTargetsOnly();
+        if (!ignore) {
+          await refreshAll({ silent: true });
+        } else {
+          await refreshTargetsOnly();
+        }
       } finally {
         batchWorking.value = false;
       }
@@ -1771,20 +1780,25 @@ ${recentEvs.length ? recentEvs.map(ev => `<tr><td class="mono">${esc(formatShort
       try {
         const eq = tid > 0 ? `?target_id=${tid}&limit=100` : `?limit=100`;
         const aq = tid > 0 ? `?target_id=${tid}` : '';
+        const onEventsTab = activeTab.value === 'events';
         const [t, e, a, sc, cfg, meta] = await Promise.all([
           apiJSON('/api/targets'),
-          apiJSON('/api/events' + eq),
+          onEventsTab ? Promise.resolve(null) : apiJSON('/api/events' + eq),
           apiJSON('/api/assets' + aq),
           apiJSON('/api/scans').catch(() => scans.value),
           apiJSON('/api/settings').catch(() => null),
           apiJSON('/api/edge/meta').catch(() => null),
         ]);
         targets.value = Array.isArray(t) ? t : [];
-        events.value = Array.isArray(e) ? e : [];
+        if (onEventsTab) {
+          await loadEventsPage();
+        } else {
+          events.value = Array.isArray(e) ? e : [];
+        }
         assets.value = Array.isArray(a) ? a : [];
         scans.value = Array.isArray(sc) ? sc : [];
         if (cfg) {
-          pluginCfg.value = { fofa_max_pages: 6, passive_timeout_sec: 30, subfinder_timeout_sec: 90, port_vhost_limit: 12, port_scan_level: 'standard', port_scan_host_limit: 120, enable_ua_recheck: true, ai_enabled: false, ai_base_url: '', ai_api_key: '', ai_model: '', ai_extra_prompt: '', ai_scan_summary: true, ...cfg };
+          pluginCfg.value = { fofa_max_pages: 6, passive_timeout_sec: 30, subfinder_timeout_sec: 90, port_vhost_limit: 24, port_scan_level: 'standard', port_scan_host_limit: 120, enable_ua_recheck: true, ai_enabled: false, ai_base_url: '', ai_api_key: '', ai_model: '', ai_extra_prompt: '', ai_scan_summary: true, ...cfg };
           if (!Array.isArray(pluginCfg.value.webhook_event_types)) pluginCfg.value.webhook_event_types = [];
           if (!pluginCfg.value.plugin_overrides || typeof pluginCfg.value.plugin_overrides !== 'object') pluginCfg.value.plugin_overrides = {};
           digestEnabled.value = cfg.daily_digest_hour >= 0;
@@ -2003,7 +2017,7 @@ ${recentEvs.length ? recentEvs.map(ev => `<tr><td class="mono">${esc(formatShort
         pluginCfg.value.fofa_max_pages = Math.min(20, Math.max(1, Number(pluginCfg.value.fofa_max_pages) || 6));
         pluginCfg.value.passive_timeout_sec = Math.min(90, Math.max(10, Number(pluginCfg.value.passive_timeout_sec) || 30));
         pluginCfg.value.subfinder_timeout_sec = Math.min(300, Math.max(30, Number(pluginCfg.value.subfinder_timeout_sec) || 90));
-        pluginCfg.value.port_vhost_limit = Math.min(20, Math.max(1, Number(pluginCfg.value.port_vhost_limit) || 12));
+        pluginCfg.value.port_vhost_limit = Math.min(32, Math.max(1, Number(pluginCfg.value.port_vhost_limit) || 24));
         pluginCfg.value.digest_webhook_url = String(pluginCfg.value.digest_webhook_url || '').trim();
         pluginCfg.value.ai_base_url = String(pluginCfg.value.ai_base_url || '').trim();
         pluginCfg.value.ai_api_key = String(pluginCfg.value.ai_api_key || '').trim();
@@ -2061,7 +2075,7 @@ ${recentEvs.length ? recentEvs.map(ev => `<tr><td class="mono">${esc(formatShort
 
     function openCreateModal() {
       editingTargetId.value = 0;
-      form.value = { name: '', root_domain: '', exclude_list: '', interval_hours: 24, webhook_url: '', webhook_secret: '', enabled: true };
+      form.value = { name: '', root_domain: '', exclude_list: '', interval_hours: 24, webhook_url: '', webhook_secret: '', webhook_secret_configured: false, enabled: true };
       showModal.value = true;
     }
 
@@ -2073,7 +2087,8 @@ ${recentEvs.length ? recentEvs.map(ev => `<tr><td class="mono">${esc(formatShort
         exclude_list: t.exclude_list || '',
         interval_hours: t.interval_hours || 24,
         webhook_url: t.webhook_url || '',
-        webhook_secret: t.webhook_secret || '',
+        webhook_secret: '',
+        webhook_secret_configured: !!t.webhook_secret_configured,
         enabled: t.enabled !== false,
       };
       showModal.value = true;
@@ -2213,13 +2228,18 @@ ${recentEvs.length ? recentEvs.map(ev => `<tr><td class="mono">${esc(formatShort
 
     async function scanAllTargets() {
       if (!confirm(`确认对全部 ${targets.value.length} 个授权目标同时启动全量巡检？`)) return;
-      try {
-        for (const t of targets.value) {
-          if (!t.scanning) await apiJSON(`/api/targets/${t.id}/scan`, { method: 'POST' });
+      let started = 0, skipped = 0;
+      for (const t of targets.value) {
+        if (t.scanning) { skipped++; continue; }
+        try {
+          await apiJSON(`/api/targets/${t.id}/scan`, { method: 'POST' });
+          started++;
+        } catch (e) {
+          skipped++;
         }
-        await refreshAll({ silent: true });
-        showToast('已启动全量巡检');
-      } catch (e) { showToast(e.message || '启动失败', true); }
+      }
+      await refreshAll({ silent: true });
+      showToast(skipped > 0 ? `已启动 ${started} 个目标巡检（跳过 ${skipped} 个运行中/失败目标）` : `已启动全量巡检（${started} 个目标）`);
     }
 
     async function deleteTarget(id) {

@@ -36,6 +36,7 @@ type Scheduler struct {
 	lastScans      []model.ScanSummary
 	lastDigestDate string
 	rootCtx        context.Context
+	stopping       bool
 	wg             sync.WaitGroup
 	// flapRounds counts consecutive rounds in which a previously healthy business asset
 	// returned a gateway-noise state (proxy_default / unconfigured / soft_404). Key is
@@ -93,6 +94,9 @@ func (s *Scheduler) Start(ctx context.Context) {
 // Shutdown waits up to timeout for the scheduler loop and in-flight scans to finish.
 // Cancel the context passed to Start first to signal scans to stop early.
 func (s *Scheduler) Shutdown(timeout time.Duration) {
+	s.mu.Lock()
+	s.stopping = true
+	s.mu.Unlock()
 	done := make(chan struct{})
 	go func() {
 		s.wg.Wait()
@@ -116,18 +120,26 @@ func (s *Scheduler) RunningCount() int {
 // scheduler's lifecycle context. Returns ErrScanAlreadyRunning if already in progress.
 func (s *Scheduler) TriggerScan(targetID int64) error {
 	s.mu.Lock()
+	if s.stopping {
+		s.mu.Unlock()
+		return context.Canceled
+	}
 	if s.running[targetID] {
 		s.mu.Unlock()
 		return ErrScanAlreadyRunning
 	}
-	s.running[targetID] = true
 	ctx := s.rootCtx
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	if ctx.Err() != nil {
+		s.mu.Unlock()
+		return ctx.Err()
+	}
+	s.running[targetID] = true
+	s.wg.Add(1)
 	s.mu.Unlock()
 
-	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
 		if err := s.runTargetReserved(ctx, targetID); err != nil && !errors.Is(err, context.Canceled) {
@@ -278,6 +290,7 @@ func (s *Scheduler) runTargetReserved(ctx context.Context, targetID int64) error
 		dormantThreshold = 6
 	}
 	skippedDormantCount := 0
+	skippedDormantSet := make(map[string]bool)
 	// Historical sources fallback (only added if host wasn't rediscovered by any live channel)
 	for _, a := range prevAssets {
 		if a.Sources != "" {
@@ -290,6 +303,7 @@ func (s *Scheduler) runTargetReserved(ctx context.Context, targetID int64) error
 		isDormant := (a.Dormant || a.MissCount >= dormantThreshold) && !a.Online && !a.Starred
 		if isDormant && scanSeq%dormantAfterCycle(6) != 0 {
 			skippedDormantCount++ // Leave existing row untouched in DB (not included in upsert batch)
+			skippedDormantSet[strings.ToLower(a.Host)] = true
 			continue
 		}
 		if a.Dormant {
@@ -319,7 +333,7 @@ func (s *Scheduler) runTargetReserved(ctx context.Context, targetID int64) error
 			fedBack := 0
 			for h := range knownSeen {
 				h = strings.ToLower(strings.TrimSpace(h))
-				if h == "" || strings.Contains(h, ":") || excluded(h) || collector.IsDiscoveryNoiseHost(h, target.RootDomain) {
+				if h == "" || strings.Contains(h, ":") || skippedDormantSet[h] || excluded(h) || collector.IsDiscoveryNoiseHost(h, target.RootDomain) {
 					continue
 				}
 				if h != rootLower && !strings.HasSuffix(h, rootSuffix) {
@@ -752,14 +766,14 @@ func (s *Scheduler) runTargetReserved(ctx context.Context, targetID int64) error
 	now := time.Now()
 	if err := s.store.SaveScanBatch(targetID, currAssets, events, now); err != nil {
 		log.Printf("[scan] save batch error for %s: %v", target.RootDomain, err)
-	} else {
-		seenSlice := make([]string, 0, len(seenSnapshotSet))
-		for h := range seenSnapshotSet {
-			seenSlice = append(seenSlice, h)
-		}
-		if err := s.store.MarkHostsSeen(targetID, seenSlice, now); err != nil {
-			log.Printf("[scan] mark seen hosts error for %s: %v", target.RootDomain, err)
-		}
+		return err
+	}
+	seenSlice := make([]string, 0, len(seenSnapshotSet))
+	for h := range seenSnapshotSet {
+		seenSlice = append(seenSlice, h)
+	}
+	if err := s.store.MarkHostsSeen(targetID, seenSlice, now); err != nil {
+		log.Printf("[scan] mark seen hosts error for %s: %v", target.RootDomain, err)
 	}
 	// Auto-clean stale offline non-starred assets after N days if configured (runs post-upsert
 	// so cutoff is evaluated against authoritative DB first_seen_at / last_resolved_at).

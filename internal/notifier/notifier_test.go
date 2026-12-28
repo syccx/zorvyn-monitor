@@ -1,6 +1,7 @@
 package notifier
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -77,7 +78,7 @@ func TestChannelHostMatchingAndEndToEndSigning(t *testing.T) {
 	defer fsServer.Close()
 	// Point a custom-hostname server at feishu payload builder via buildSignedPayload+sendPayload path:
 	// SendWebhookWithOptions dispatches by URL hostname, so verify via postWithRetry using feishu builder.
-	err := postWithRetry(fsServer.URL, "", func(now time.Time) (string, any) {
+	err := postWithRetry(context.Background(), fsServer.URL, func(now time.Time) (string, any) {
 		_, p := buildSignedPayload("https://open.feishu.cn/open-apis/bot/v2/hook/test", "SECtest123456", "t", "b", nil, now)
 		// Deliver to local test server while keeping Feishu's exact body fields.
 		return fsServer.URL, p

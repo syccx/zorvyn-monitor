@@ -279,14 +279,12 @@ func (c *Collector) ApplyGatewayBaselines(ctx context.Context, assets []model.As
 				sibling := ""
 				hostOnlyLower := strings.ToLower(strings.Split(a.Host, ":")[0])
 				if parts := strings.Split(hostOnlyLower, "."); len(parts) >= 3 {
-					// Prefer 3-label parent for edu.cn style domains, 2-label for com/net/org
-					if parts[len(parts)-2] == "edu" || parts[len(parts)-2] == "gov" || parts[len(parts)-2] == "ac" || parts[len(parts)-2] == "com" {
-						if len(parts) >= 4 {
-							sibling = strings.Join(parts[len(parts)-4:], ".")
-						}
-					}
-					if sibling == "" {
+					// 3-label parent for 2-label ccTLD domains (edu.cn, gov.cn, ac.cn, com.cn), 2-label otherwise
+					p2 := parts[len(parts)-2]
+					if p2 == "edu" || p2 == "gov" || p2 == "ac" || p2 == "com" || p2 == "net" || p2 == "org" {
 						sibling = strings.Join(parts[len(parts)-3:], ".")
+					} else {
+						sibling = strings.Join(parts[len(parts)-2:], ".")
 					}
 				} else if len(parts) == 2 {
 					sibling = hostOnlyLower

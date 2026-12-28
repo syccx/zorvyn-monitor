@@ -28,7 +28,8 @@ var (
 	titleRe     = regexp.MustCompile(`(?is)<title[^>]*>(.*?)</title>`)
 	tagRe       = regexp.MustCompile(`<([a-zA-Z0-9]+)[^>]*>`)
 	wsCleanRe   = regexp.MustCompile(`[\s\x{00a0}\x{3000}]+`)
-	serverVerRe = regexp.MustCompile(`(?i)(?:Microsoft-IIS/|Apache/|nginx/|PHP/)([0-9]+(?:\.[0-9]+)?)`)
+	serverVerRe     = regexp.MustCompile(`(?i)(?:Microsoft-IIS/|Apache/|nginx/|PHP/)([0-9]+(?:\.[0-9]+)?)`)
+	serverVerPairRe = regexp.MustCompile(`(?i)(?:microsoft-)?(iis|apache|nginx|php)/([0-9]+(?:\.[0-9]+)?)`)
 )
 
 type Collector struct {
@@ -279,6 +280,12 @@ func (c *Collector) ProbeHosts(ctx context.Context, targetID int64, hosts []stri
 		wg.Add(1)
 		go func(h string) {
 			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-ctx.Done():
+				return
+			}
 			var asset model.Asset
 			if strings.Contains(h, ":") {
 				prevScheme := ""
@@ -287,20 +294,11 @@ func (c *Collector) ProbeHosts(ctx context.Context, targetID int64, hosts []stri
 						prevScheme = pv.Scheme
 					}
 				}
-				probed := c.ProbePortAssets(ctx, targetID, []model.Asset{{TargetID: targetID, Host: h, Scheme: prevScheme}})
-				if len(probed) > 0 {
-					asset = probed[0]
+				asset = c.probeSingleHostPort(ctx, targetID, model.Asset{TargetID: targetID, Host: h, Scheme: prevScheme}, true)
+				if asset.FirstSeenAt.IsZero() {
 					asset.FirstSeenAt = now
-				} else {
-					asset = model.Asset{TargetID: targetID, Host: h, FirstSeenAt: now, LastSeenAt: now}
 				}
 			} else {
-				select {
-				case sem <- struct{}{}:
-					defer func() { <-sem }()
-				case <-ctx.Done():
-					return
-				}
 				prevScheme := ""
 				if prevMap != nil {
 					if pv, ok := prevMap[h]; ok && pv.Online && pv.WildcardZone == "" && pv.ServiceState != model.ServiceStateWildcard {
@@ -405,14 +403,11 @@ func (c *Collector) secondChanceProbeHosts(ctx context.Context, targetID int64, 
 				}
 				dnsCacheStore.Unlock()
 			}
-			fresh, freshUnc := ResolveRealIPsDetailed(rctx, orig.Host)
+			fresh, _ := ResolveRealIPsDetailed(rctx, orig.Host)
 			if len(fresh) > 0 {
 				ips = strings.Join(fresh, ",")
 			}
 			if len(ips) == 0 {
-				if freshUnc {
-					return
-				}
 				return
 			}
 			base := model.Asset{
@@ -426,14 +421,23 @@ func (c *Collector) secondChanceProbeHosts(ctx context.Context, targetID int64, 
 			if schemeScoreWithPref(&ra, prevScheme) <= schemeScoreWithPref(&orig, prevScheme) {
 				return
 			}
-			ra.IPs = orig.IPs
+			if orig.IPs != "" {
+				ra.IPs = orig.IPs
+			} else {
+				ra.IPs = ips
+			}
 			if ra.CNAME == "" {
 				ra.CNAME = orig.CNAME
 			}
 			if orig.IsCDN {
 				ra.IsCDN = true
 			}
-			ra.LastResolvedAt = orig.LastResolvedAt
+			if orig.LastResolvedAt != nil {
+				ra.LastResolvedAt = orig.LastResolvedAt
+			} else if len(fresh) > 0 {
+				now := time.Now()
+				ra.LastResolvedAt = &now
+			}
 			rmu.Lock()
 			updated[idx] = ra
 			rmu.Unlock()
@@ -611,22 +615,31 @@ func isLegacyServer(srv string) bool {
 	if srv == "" {
 		return false
 	}
-	m := serverVerRe.FindStringSubmatch(srv)
-	if len(m) < 2 {
-		return false
-	}
-	v := m[1]
-	major, _ := strconv.Atoi(strings.Split(v, ".")[0])
-	ls := strings.ToLower(srv)
-	switch {
-	case strings.Contains(ls, "iis/"):
-		return major <= 7 // IIS 5/6/7.0/7.5
-	case strings.Contains(ls, "apache/"):
-		return major < 2 || v == "2.0" || strings.HasPrefix(v, "2.2")
-	case strings.Contains(ls, "php/"):
-		return major < 7 || strings.HasPrefix(v, "7.0") || strings.HasPrefix(v, "7.1")
-	case strings.Contains(ls, "nginx/"):
-		return v == "1.4" || strings.HasPrefix(v, "1.4.") || strings.HasPrefix(v, "1.6.") || strings.HasPrefix(v, "1.8.")
+	matches := serverVerPairRe.FindAllStringSubmatch(strings.ToLower(srv), -1)
+	for _, m := range matches {
+		if len(m) < 3 {
+			continue
+		}
+		prod, v := m[1], m[2]
+		major, _ := strconv.Atoi(strings.Split(v, ".")[0])
+		switch prod {
+		case "iis":
+			if major <= 7 {
+				return true
+			}
+		case "apache":
+			if major < 2 || v == "2.0" || strings.HasPrefix(v, "2.2") {
+				return true
+			}
+		case "php":
+			if major < 7 || strings.HasPrefix(v, "7.0") || strings.HasPrefix(v, "7.1") {
+				return true
+			}
+		case "nginx":
+			if v == "1.4" || v == "1.6" || v == "1.8" {
+				return true
+			}
+		}
 	}
 	return false
 }
@@ -816,12 +829,7 @@ func (c *Collector) probeOneWithHint(ctx context.Context, targetID int64, host s
 	}
 
 	if !a.Online {
-		if a.CNAME != "" {
-			a.DanglingCNAME = CheckDanglingCNAME(a.CNAME, false, 0, "")
-			if a.DanglingCNAME != "" {
-				a.RiskTags = model.AddTag(a.RiskTags, "dangling_cname")
-			}
-		}
+		// DNS resolved here (len(addrs) > 0), so do NOT run NXDomain dangling-CNAME detection.
 		return a
 	}
 	// Evaluate provisional service state so UA recheck sees fresh tags (cleared below on non-match).
@@ -846,7 +854,7 @@ func (c *Collector) probeOneWithHint(ctx context.Context, targetID int64, host s
 	if model.HasTag(a.RiskTags, "login_redirect") && a.StatusCode == 200 {
 		a.RiskTags = model.AddTag(a.RiskTags, "sso_login_jump")
 	}
-	if c.uaRecheck && shouldUARecheck(a.StatusCode, a.Title, a.TechStack) {
+	if c.uaRecheck && shouldUARecheck(a.StatusCode, a.Title, okBody) {
 		if r2, b2, l2, ok2 := c.requestOnce(pinCtx, a.Scheme, host, "", 6*time.Second, 256*1024, true); ok2 {
 			if r2.StatusCode != a.StatusCode || !strings.Contains(b2, "拦截") {
 				a.StatusCode = r2.StatusCode
@@ -864,7 +872,7 @@ func (c *Collector) probeOneWithHint(ctx context.Context, targetID int64, host s
 	}
 	if a.CNAME != "" {
 		if a.DanglingCNAME == "" {
-			a.DanglingCNAME = CheckDanglingCNAME(a.CNAME, true, a.StatusCode, a.Title)
+			a.DanglingCNAME = CheckDanglingCNAME(a.CNAME, true, a.StatusCode, okBody)
 		}
 		if a.DanglingCNAME != "" {
 			a.RiskTags = model.AddTag(a.RiskTags, "dangling_cname")
@@ -941,8 +949,8 @@ func (c *Collector) ProbeExtraPortsWithSeen(ctx context.Context, targetID int64,
 	// Keep curated port order (high-yield ports first) rather than lexicographic sort
 	// ("10080" before "81"); openPairs below are ordered by this same priority index.
 	limit := c.portScanHostLimit
-	if limit < 200 {
-		limit = 200
+	if limit <= 0 {
+		limit = 120
 	}
 	var nonWC []model.Asset
 	for _, b := range baseAssets {
@@ -1525,7 +1533,9 @@ func (c *Collector) ProbePortAssets(ctx context.Context, targetID int64, prevPor
 	)
 	for _, prev := range prevPorts {
 		if prev.SkipProbe {
+			mu.Lock()
 			results = append(results, prev)
+			mu.Unlock()
 			continue
 		}
 		wg.Add(1)

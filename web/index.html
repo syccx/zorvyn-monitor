@@ -456,7 +456,7 @@
             </div>
             <div v-if="scopedLatestSourceStats.length" class="p-3.5 flex flex-wrap gap-2">
               <div v-for="st in scopedLatestSourceStats.slice(0, 24)" :key="st.name"
-                :title="st.error ? '采集失败：' + st.error : (st.zero ? '本次返回 0 条（可能是超时、反爬或确无结果）' : '本次成功采集 ' + st.count + ' 个子域')"
+                :title="st.error ? '采集失败：' + (st.reason || '未知错误') : (st.zero ? '本次返回 0 条（可能是超时、反爬或确无结果）' : '本次成功采集 ' + st.count + ' 个子域')"
                 class="flex items-center gap-2 px-2.5 py-1 rounded-lg border text-xs cursor-default transition"
                 :class="st.error ? 'bg-rose-500/[0.07] border-rose-500/25 text-rose-200' : (st.zero ? 'bg-white/[0.02] border-white/[0.07] text-zinc-400' : 'bg-emerald-500/[0.05] border-emerald-500/15 text-zinc-200')">
                 <span class="w-1.5 h-1.5 rounded-full shrink-0" :class="st.error ? 'bg-rose-400' : (st.zero ? 'bg-zinc-600' : 'bg-emerald-400')"></span>
@@ -957,14 +957,14 @@
 
           <!-- Card Gallery View -->
           <div v-if="edgeView === 'card'" class="grid md:grid-cols-2 xl:grid-cols-3 gap-3.5">
-            <div v-for="a in pagedEdgeAssets" :key="a.id" @click="openAssetDetail(a)"
+            <div v-for="(a, idx) in pagedEdgeAssets" :key="a.id" @click="openAssetDetail(a)"
               :class="isSelected(a.id) ? 'ring-1 ring-emerald-500/50' : ''"
               class="panel panel-interactive rounded-xl p-5 cursor-pointer flex flex-col justify-between gap-3.5 relative">
               <div>
                 <div class="flex items-center justify-between gap-2 mb-2.5">
                   <div class="flex items-center gap-2 flex-wrap pr-2">
                     <span @click.stop class="mr-0.5">
-                      <input type="checkbox" :checked="isSelected(a.id)" @change="toggleRowSelect(a.id, 0, $event)" class="cursor-pointer" />
+                      <input type="checkbox" :checked="isSelected(a.id)" @click="toggleRowSelect(a.id, idx, $event)" class="cursor-pointer" />
                     </span>
                     <span v-if="a.scheme === 'tcp'" class="px-1.5 py-0 text-xs rounded bg-purple-500/15 text-purple-300 font-mono">TCP</span>
                     <span v-else-if="a.online" :class="statusClass(a.status_code)" class="px-1.5 py-0 text-xs rounded font-mono">{{ a.status_code }}</span>
@@ -1735,12 +1735,12 @@
                       <div>
                         <label class="block text-zinc-400 mb-1.5 text-xs">每轮优先主机数上限</label>
                         <input v-model.number="pluginCfg.port_scan_host_limit" type="number" min="10" max="500" class="w-full px-3 py-2.5 rounded-lg bg-ink-900 border border-white/15 text-zinc-100 font-mono" />
-                        <p class="text-xs text-zinc-500 mt-1">建议 200–500（程序内部下限 200）</p>
+                        <p class="text-xs text-zinc-500 mt-1">默认 120，范围 10–500</p>
                       </div>
                       <div>
                         <label class="block text-zinc-400 mb-1.5 text-xs">同 IP:端口 vhost 配额</label>
-                        <input v-model.number="pluginCfg.port_vhost_limit" type="number" min="1" max="20" class="w-full px-3 py-2.5 rounded-lg bg-ink-900 border border-white/15 text-zinc-100 font-mono" />
-                        <p class="text-xs text-zinc-500 mt-1">范围 1–20；高共享网关内部保底覆盖</p>
+                        <input v-model.number="pluginCfg.port_vhost_limit" type="number" min="1" max="32" class="w-full px-3 py-2.5 rounded-lg bg-ink-900 border border-white/15 text-zinc-100 font-mono" />
+                        <p class="text-xs text-zinc-500 mt-1">默认 24，范围 1–32；高共享网关内部保底覆盖</p>
                       </div>
                       <div>
                         <label class="block text-zinc-400 mb-1.5 text-xs">追加探测端口（逗号分隔）</label>
@@ -2312,7 +2312,7 @@
           </div>
           <div v-if="form.webhook_url">
             <label class="block text-zinc-400 mb-1.5">Webhook 加签密钥（可选，支持飞书/钉钉加签）</label>
-            <input v-model="form.webhook_secret" placeholder="SEC..." class="w-full px-3 py-2 text-xs rounded-lg bg-black/40 border border-white/[0.1] text-zinc-100 font-mono" />
+            <input v-model="form.webhook_secret" type="password" :placeholder="form.webhook_secret_configured ? '已配置（留空保持不变）' : 'SEC...'" class="w-full px-3 py-2 text-xs rounded-lg bg-black/40 border border-white/[0.1] text-zinc-100 font-mono" />
           </div>
         </div>
         <div class="flex justify-end gap-2 mt-6">

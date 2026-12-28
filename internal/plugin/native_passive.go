@@ -282,26 +282,54 @@ func (p *shodanCTPlugin) Discover(ctx context.Context, root string, _ Config) ([
 
 // --- IP138 helpers with CDN edge-IP failover ---
 
-// ip138EdgeIPs returns known and resolved IPv4 addresses of site.ip138.com so retries can
-// bypass individual bad CDN edge nodes (observed: some edges drop ~100% of connections while
-// others answer 95%+).
+// isReservedOrFakeIP138 rejects RFC 5737 documentation IPs, loopback, unspecified,
+// link-local, and TUN Fake-IP ranges (198.18.0.0/15) that are never valid IP138 edges.
+func isReservedOrFakeIP138(raw string) bool {
+	ip := net.ParseIP(strings.TrimSpace(raw))
+	if ip == nil {
+		return true
+	}
+	v4 := ip.To4()
+	if v4 == nil {
+		return ip.IsLoopback() || ip.IsUnspecified() || ip.IsLinkLocalUnicast()
+	}
+	if v4[0] == 0 || v4[0] == 127 {
+		return true
+	}
+	if v4[0] == 169 && v4[1] == 254 {
+		return true
+	}
+	if v4[0] == 198 && (v4[1] == 18 || v4[1] == 19) {
+		return true
+	}
+	// RFC 5737 TEST-NET-1/2/3
+	if (v4[0] == 192 && v4[1] == 0 && v4[2] == 2) ||
+		(v4[0] == 198 && v4[1] == 51 && v4[2] == 100) ||
+		(v4[0] == 203 && v4[1] == 0 && v4[2] == 113) {
+		return true
+	}
+	return false
+}
+
+// ip138EdgeIPs resolves real IPv4 addresses of site.ip138.com (filtering out reserved
+// or TUN Fake-IP entries), falling back to AliDNS DoH when the OS resolver returns Fake-IPs.
 func ip138EdgeIPs(ctx context.Context) []string {
-	cands := []string{"198.51.100.103", "203.0.113.220", "192.0.2.180"}
 	seen := map[string]bool{}
 	var out []string
+	sawFake := false
 	add := func(ip string) {
-		if ip == "192.0.2.253" {
-			return // verified dead edge (accepts TCP then closes with 0 bytes)
+		if isReservedOrFakeIP138(ip) {
+			if parsed := net.ParseIP(ip); parsed != nil {
+				if v4 := parsed.To4(); v4 != nil && (v4[0] == 127 || (v4[0] == 198 && (v4[1] == 18 || v4[1] == 19))) {
+					sawFake = true
+				}
+			}
+			return
 		}
-		if ip != "" && !seen[ip] && net.ParseIP(ip) != nil {
+		if !seen[ip] {
 			seen[ip] = true
 			out = append(out, ip)
 		}
-	}
-	// Put verified healthy edges FIRST so slow/dead DNS-rotated CDN nodes never consume
-	// the limited edge-attempt budget before a healthy edge is tried.
-	for _, ip := range cands {
-		add(ip)
 	}
 	lctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	if addrs, err := net.DefaultResolver.LookupIP(lctx, "ip4", "site.ip138.com"); err == nil {
@@ -310,12 +338,43 @@ func ip138EdgeIPs(ctx context.Context) []string {
 		}
 	}
 	cancel()
+	if len(out) == 0 && sawFake {
+		dctx, dcancel := context.WithTimeout(ctx, 3*time.Second)
+		defer dcancel()
+		req, err := http.NewRequestWithContext(dctx, http.MethodGet, "https://dns.alidns.com/resolve?name=site.ip138.com&type=1", nil)
+		if err == nil {
+			req.Header.Set("Accept", "application/dns-json")
+			tr := &http.Transport{DisableKeepAlives: true}
+			cl := &http.Client{Transport: tr, Timeout: 3 * time.Second}
+			resp, derr := cl.Do(req)
+			if derr == nil && resp != nil {
+				var dr struct {
+					Status int `json:"Status"`
+					Answer []struct {
+						Type int    `json:"type"`
+						Data string `json:"data"`
+					} `json:"Answer"`
+				}
+				_ = json.NewDecoder(io.LimitReader(resp.Body, 64*1024)).Decode(&dr)
+				resp.Body.Close()
+				if dr.Status == 0 {
+					for _, ans := range dr.Answer {
+						if ans.Type == 1 && !isReservedOrFakeIP138(ans.Data) && !seen[ans.Data] {
+							seen[ans.Data] = true
+							out = append(out, ans.Data)
+						}
+					}
+				}
+			}
+			tr.CloseIdleConnections()
+		}
+	}
 	return out
 }
 
-// ip138DirectBlocked flips to true when direct egress to IP138 consistently gets EOF/WAF drops,
-// so remaining requests in this process go straight through the configured/system proxy.
-var ip138DirectBlocked atomic.Bool
+// ip138DirectBlockedUntil stores the Unix timestamp until which direct IP138 egress
+// is skipped (TTL-based cooldown so temporary blocks auto-recover).
+var ip138DirectBlockedUntil atomic.Int64
 
 func resolveIP138Proxy(sourceProxy string) *url.URL {
 	if sp := strings.TrimSpace(sourceProxy); sp != "" {
@@ -441,12 +500,13 @@ func fetchIP138URL(ctx context.Context, pathAndQuery string, sourceProxy ...stri
 		return nil, lastErr
 	}
 
-	if !ip138DirectBlocked.Load() {
+	if time.Now().Unix() >= ip138DirectBlockedUntil.Load() {
 		if b, err := doFetch(false); err == nil {
+			ip138DirectBlockedUntil.Store(0)
 			return b, nil
 		}
-		// Remember that direct egress from this network is blackholed by IP138's WAF.
-		ip138DirectBlocked.Store(true)
+		// Cool down direct egress for 10 minutes instead of permanently latching.
+		ip138DirectBlockedUntil.Store(time.Now().Add(10 * time.Minute).Unix())
 	}
 	if proxyURL != nil {
 		if b, err := doFetch(true); err == nil {

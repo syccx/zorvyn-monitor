@@ -13,11 +13,16 @@ const onlineEffectiveSQL = `COALESCE(effective_online, 0) = 1`
 
 func (s *Store) GetStats() (*model.DashboardStats, error) {
 	st := &model.DashboardStats{}
-	_ = s.db.QueryRow(`SELECT COUNT(*) FROM targets`).Scan(&st.TotalTargets)
-	_ = s.db.QueryRow(`SELECT COUNT(*) FROM assets WHERE COALESCE(is_external_vpn, 0) = 0 AND COALESCE(service_state, '') != 'webvpn_external'`).Scan(&st.TotalAssets)
-	_ = s.db.QueryRow(`SELECT COUNT(*) FROM assets WHERE ` + onlineEffectiveSQL).Scan(&st.OnlineAssets)
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM targets`).Scan(&st.TotalTargets); err != nil {
+		return nil, err
+	}
+	if err := s.db.QueryRow(`SELECT COALESCE(SUM(CASE WHEN COALESCE(is_external_vpn, 0) = 0 AND COALESCE(service_state, '') != 'webvpn_external' THEN 1 ELSE 0 END), 0), COALESCE(SUM(CASE WHEN `+onlineEffectiveSQL+` THEN 1 ELSE 0 END), 0) FROM assets`).Scan(&st.TotalAssets, &st.OnlineAssets); err != nil {
+		return nil, err
+	}
 	since := time.Now().Add(-24 * time.Hour)
-	_ = s.db.QueryRow(`SELECT COUNT(*) FROM asset_events WHERE created_at >= ? AND `+notIgnoredEventCond, dbTime(since)).Scan(&st.EventsLast24h)
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM asset_events WHERE created_at >= ? AND `+notIgnoredEventCond, dbTime(since)).Scan(&st.EventsLast24h); err != nil {
+		return nil, err
+	}
 	return st, nil
 }
 

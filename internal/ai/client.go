@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -59,7 +60,38 @@ func New(cfg Config) *Client {
 	if timeout <= 0 {
 		timeout = DefaultTimeout
 	}
-	return &Client{cfg: cfg, http: &http.Client{Timeout: timeout}}
+	dialer := &net.Dialer{Timeout: 10 * time.Second}
+	tr := &http.Transport{
+		TLSHandshakeTimeout:   10 * time.Second,
+		ResponseHeaderTimeout: timeout,
+		IdleConnTimeout:       60 * time.Second,
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			host, port, err := net.SplitHostPort(addr)
+			if err != nil {
+				return nil, err
+			}
+			ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+			if err != nil || len(ips) == 0 {
+				return nil, fmt.Errorf("AI host lookup failed: %s", host)
+			}
+			for _, ip := range ips {
+				if ip.IP.IsLinkLocalUnicast() || ip.IP.IsLinkLocalMulticast() || ip.IP.IsUnspecified() || ip.IP.IsMulticast() {
+					return nil, fmt.Errorf("AI endpoint resolved to disallowed address: %s", ip.IP.String())
+				}
+			}
+			return dialer.DialContext(ctx, network, net.JoinHostPort(ips[0].IP.String(), port))
+		},
+	}
+	return &Client{
+		cfg: cfg,
+		http: &http.Client{
+			Transport: tr,
+			Timeout:   timeout,
+			CheckRedirect: func(req *http.Request, via []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		},
+	}
 }
 
 type chatMessage struct {
@@ -83,9 +115,9 @@ type chatResponse struct {
 		Text string `json:"text"`
 	} `json:"choices"`
 	Error *struct {
-		Message string `json:"message"`
-		Type    string `json:"type"`
-		Code    string `json:"code"`
+		Message string          `json:"message"`
+		Type    string          `json:"type"`
+		Code    json.RawMessage `json:"code"`
 	} `json:"error"`
 }
 
@@ -120,13 +152,16 @@ func (c *Client) Chat(ctx context.Context, system, user string) (string, error) 
 		return "", fmt.Errorf("AI 接口请求失败: %v", err)
 	}
 	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return "", fmt.Errorf("读取 AI 响应失败: %w", err)
+	}
 	if resp.StatusCode >= 300 {
-		return "", fmt.Errorf("AI 接口返回 HTTP %d: %s", resp.StatusCode, snippet(body))
+		return "", fmt.Errorf("AI 接口返回 HTTP %d", resp.StatusCode)
 	}
 	var cr chatResponse
 	if err := json.Unmarshal(body, &cr); err != nil {
-		return "", fmt.Errorf("AI 返回了无法解析的响应: %s", snippet(body))
+		return "", fmt.Errorf("AI 返回了无法解析的 JSON 响应")
 	}
 	if cr.Error != nil && cr.Error.Message != "" {
 		return "", fmt.Errorf("AI 接口报错: %s", cr.Error.Message)
@@ -152,12 +187,4 @@ func Test(ctx context.Context, cfg Config) (string, error) {
 		return "", err
 	}
 	return reply, nil
-}
-
-func snippet(b []byte) string {
-	r := []rune(strings.TrimSpace(string(b)))
-	if len(r) > 160 {
-		return string(r[:160]) + "..."
-	}
-	return string(r)
 }

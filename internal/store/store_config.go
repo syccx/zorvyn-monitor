@@ -3,6 +3,7 @@ package store
 import (
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"strings"
 	"time"
 	"zorvyn-monitor/internal/edu"
@@ -103,9 +104,10 @@ func (s *Store) SetSetting(key, value string) error {
 
 // GetScanSeq atomically increments and returns the target's scan sequence number.
 func (s *Store) GetScanSeq(targetID int64) int {
-	_, _ = s.wdb.Exec(`UPDATE targets SET scan_seq = COALESCE(scan_seq, 0) + 1 WHERE id = ?`, targetID)
 	var seq int
-	_ = s.db.QueryRow(`SELECT COALESCE(scan_seq, 1) FROM targets WHERE id = ?`, targetID).Scan(&seq)
+	if err := s.wdb.QueryRow(`UPDATE targets SET scan_seq = COALESCE(scan_seq, 0) + 1 WHERE id = ? RETURNING scan_seq`, targetID).Scan(&seq); err != nil {
+		return 1
+	}
 	return seq
 }
 
@@ -131,6 +133,19 @@ func RedactPluginConfig(cfg plugin.Config) map[string]any {
 	mark("otx_key", cfg.OTXKey)
 	mark("ai_api_key", cfg.AIAPIKey)
 	mark("digest_webhook_secret", cfg.DigestWebhookSecret)
+	if sp := strings.TrimSpace(cfg.SourceProxy); sp != "" {
+		rawProxy := sp
+		if !strings.Contains(rawProxy, "://") {
+			rawProxy = "http://" + rawProxy
+		}
+		if u, err := url.Parse(rawProxy); err == nil && u.User != nil {
+			if _, hasPass := u.User.Password(); hasPass {
+				u.User = url.UserPassword(u.User.Username(), "***")
+				m["source_proxy"] = u.String()
+				m["source_proxy_pass_configured"] = true
+			}
+		}
+	}
 	return m
 }
 
@@ -149,6 +164,26 @@ func MergePluginConfigSecrets(saved *plugin.Config, incoming *plugin.Config) {
 	keep(&incoming.OTXKey, saved.OTXKey)
 	keep(&incoming.AIAPIKey, saved.AIAPIKey)
 	keep(&incoming.DigestWebhookSecret, saved.DigestWebhookSecret)
+	// Preserve embedded source_proxy password if the client sent back the redacted placeholder "***".
+	if sp := strings.TrimSpace(incoming.SourceProxy); sp != "" && strings.Contains(sp, ":***@") && strings.TrimSpace(saved.SourceProxy) != "" {
+		inRaw, svRaw := sp, strings.TrimSpace(saved.SourceProxy)
+		if !strings.Contains(inRaw, "://") {
+			inRaw = "http://" + inRaw
+		}
+		if !strings.Contains(svRaw, "://") {
+			svRaw = "http://" + svRaw
+		}
+		if iu, err1 := url.Parse(inRaw); err1 == nil && iu.User != nil {
+			if p, ok := iu.User.Password(); ok && p == "***" {
+				if su, err2 := url.Parse(svRaw); err2 == nil && su.User != nil && strings.EqualFold(iu.Host, su.Host) && iu.User.Username() == su.User.Username() {
+					if spass, ok2 := su.User.Password(); ok2 {
+						iu.User = url.UserPassword(iu.User.Username(), spass)
+						incoming.SourceProxy = iu.String()
+					}
+				}
+			}
+		}
+	}
 }
 
 func (s *Store) SavePluginConfig(cfg plugin.Config) error {
@@ -287,11 +322,22 @@ func (s *Store) UpdateTarget(t *model.Target) error {
 }
 
 func (s *Store) DeleteTarget(id int64) error {
-	_, _ = s.wdb.Exec(`DELETE FROM asset_events WHERE target_id = ?`, id)
-	_, _ = s.wdb.Exec(`DELETE FROM assets WHERE target_id = ?`, id)
-	_, _ = s.wdb.Exec(`DELETE FROM seen_hosts WHERE target_id = ?`, id)
-	_, err := s.wdb.Exec(`DELETE FROM targets WHERE id = ?`, id)
-	return err
+	tx, err := s.wdb.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, q := range []string{
+		`DELETE FROM asset_events WHERE target_id = ?`,
+		`DELETE FROM assets WHERE target_id = ?`,
+		`DELETE FROM seen_hosts WHERE target_id = ?`,
+		`DELETE FROM targets WHERE id = ?`,
+	} {
+		if _, err := tx.Exec(q, id); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func (s *Store) UpdateTargetScanTime(id int64, t time.Time) error {

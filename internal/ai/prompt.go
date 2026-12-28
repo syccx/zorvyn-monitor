@@ -85,15 +85,19 @@ func Sanitize(text string) string {
 	return truncateBytes(out, maxSummaryBytes)
 }
 
-// truncateBytes cuts s to at most maxBytes without splitting a rune.
+// truncateBytes cuts s to at most maxBytes (including ellipsis) without splitting a rune.
 func truncateBytes(s string, maxBytes int) string {
 	if len(s) <= maxBytes {
 		return s
 	}
-	cut := maxBytes
+	const ellipsis = "…"
+	if maxBytes <= len(ellipsis) {
+		return ""
+	}
+	cut := maxBytes - len(ellipsis)
 	b := []byte(s)
 	for cut > 0 && cut < len(b) && !utf8.RuneStart(b[cut]) {
 		cut--
 	}
-	return strings.TrimSpace(string(b[:cut])) + "…"
+	return strings.TrimSpace(string(b[:cut])) + ellipsis
 }

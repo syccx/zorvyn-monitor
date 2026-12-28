@@ -1,6 +1,7 @@
 package collector
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"fmt"
@@ -111,7 +112,7 @@ func probeBanner(ctx context.Context, host, port string) (banner, tech string, u
 			proto := buf[4]
 			if proto == 10 || proto == 9 {
 				rest := buf[5:n]
-				if idx := indexByte(rest, 0); idx > 0 {
+				if idx := bytes.IndexByte(rest, 0); idx > 0 {
 					ver := string(rest[:idx])
 					tech := "MySQL " + ver
 					if strings.Contains(strings.ToLower(ver), "mariadb") {
@@ -141,10 +142,10 @@ func probeBanner(ctx context.Context, host, port string) (banner, tech string, u
 	case "3389":
 		_, _ = conn.Write(rdpNegotiationRequest)
 		n, _ := conn.Read(buf)
-		if n >= 11 && buf[0] == 0x03 {
+		if n >= 19 && buf[0] == 0x03 && buf[5] == 0xd0 {
 			var modes []string
-			if buf[5] == 0x02 { // RDP_NEG_RESP
-				flags := binary.LittleEndian.Uint32(buf[7:11])
+			if buf[11] == 0x02 { // TYPE_RDP_NEG_RSP
+				flags := binary.LittleEndian.Uint32(buf[15:19])
 				if flags&0x1 != 0 {
 					modes = append(modes, "TLS")
 				}
@@ -154,7 +155,7 @@ func probeBanner(ctx context.Context, host, port string) (banner, tech string, u
 				if flags&0x8 != 0 {
 					modes = append(modes, "RDSTLS")
 				}
-			} else if n >= 19 && buf[5] == 0x03 {
+			} else if buf[11] == 0x03 { // TYPE_RDP_NEG_FAILURE
 				return "RDP Negotiation Failure (协议不支持或需特定客户端)", "Remote Desktop (RDP)", false, true
 			}
 			modeStr := "SSL"
@@ -168,15 +169,6 @@ func probeBanner(ctx context.Context, host, port string) (banner, tech string, u
 
 	s := readOnce()
 	return cleanPrintable(s), "", false, true
-}
-
-func indexByte(b []byte, c byte) int {
-	for i, v := range b {
-		if v == c {
-			return i
-		}
-	}
-	return -1
 }
 
 // ProbeBanners discovers non-Web services (FTP/SSH/MySQL/RDP/Redis) on resolved non-CDN hosts.

@@ -5,7 +5,9 @@ import (
 	"context"
 	_ "embed"
 	"encoding/csv"
+	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -87,11 +89,12 @@ func init() {
 	}
 }
 
-// AddCustomSchools merges user-imported schools into the in-memory directory.
+// AddCustomSchools merges user-imported schools into the in-memory directory in O(N+M).
 func AddCustomSchools(entries []SchoolEntry) int {
 	schoolsMu.Lock()
 	defer schoolsMu.Unlock()
-	added := 0
+	var newEntries []SchoolEntry
+	seenNew := make(map[string]struct{})
 	for _, e := range entries {
 		e.Name = strings.TrimSpace(e.Name)
 		if e.Name == "" {
@@ -102,23 +105,30 @@ func AddCustomSchools(entries []SchoolEntry) int {
 		}
 		e.Custom = true
 		if idx, exists := schoolIdx[e.Name]; exists {
-			if e.Province != "" && schools[idx].Province == "" {
+			if e.EduType != "" {
+				schools[idx].EduType = e.EduType
+			}
+			if e.Province != "" {
 				schools[idx].Province = e.Province
 			}
-			if e.Domain != "" && schools[idx].Domain == "" {
+			if e.Domain != "" {
 				schools[idx].Domain = e.Domain
 			}
-		} else {
-			schoolIdx[e.Name] = len(schools)
-			// Prepend custom schools so users see their newly imported list immediately
-			schools = append([]SchoolEntry{e}, schools...)
-			for i, s := range schools {
-				schoolIdx[s.Name] = i
-			}
-			added++
+			schools[idx].Custom = true
+		} else if _, dup := seenNew[e.Name]; !dup {
+			seenNew[e.Name] = struct{}{}
+			newEntries = append(newEntries, e)
 		}
 	}
-	return added
+	if len(newEntries) > 0 {
+		// Prepend custom schools once so users see their newly imported list immediately
+		schools = append(newEntries, schools...)
+		schoolIdx = make(map[string]int, len(schools))
+		for i, s := range schools {
+			schoolIdx[s.Name] = i
+		}
+	}
+	return len(newEntries)
 }
 
 func TotalCount() int {
@@ -198,7 +208,9 @@ func BrowseDirectory(query, eduType, province string, hasDomainOnly bool, page, 
 	defer schoolsMu.RUnlock()
 	libAll := len(schools)
 
-	var matched []SchoolEntry
+	start := (page - 1) * size
+	pageItems := make([]SchoolEntry, 0, size)
+	total := 0
 	for _, s := range schools {
 		if eduType != "" && eduType != "all" && s.EduType != eduType {
 			continue
@@ -214,19 +226,13 @@ func BrowseDirectory(query, eduType, province string, hasDomainOnly bool, page, 
 		if q != "" && !strings.Contains(strings.ToLower(s.Name), q) && !strings.Contains(s.Domain, q) {
 			continue
 		}
-		matched = append(matched, s)
+		if total >= start && len(pageItems) < size {
+			pageItems = append(pageItems, s)
+		}
+		total++
 	}
 
-	total := len(matched)
-	start := (page - 1) * size
-	if start >= total {
-		return DirectoryPage{Items: []SchoolEntry{}, Total: total, LibraryAll: libAll, Page: page, Size: size}
-	}
-	end := start + size
-	if end > total {
-		end = total
-	}
-	return DirectoryPage{Items: matched[start:end], Total: total, LibraryAll: libAll, Page: page, Size: size}
+	return DirectoryPage{Items: pageItems, Total: total, LibraryAll: libAll, Page: page, Size: size}
 }
 
 func LookupSchool(name string) (SchoolEntry, bool) {
@@ -268,13 +274,49 @@ func ResolveDomain(ctx context.Context, schoolName string, proxyURL string) Reso
 		return res
 	}
 
-	tr := &http.Transport{}
+	dialer := &net.Dialer{Timeout: 4 * time.Second}
+	isBlockedEduIP := func(ip net.IP) bool {
+		return ip == nil || ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast()
+	}
+	tr := &http.Transport{
+		IdleConnTimeout:       30 * time.Second,
+		TLSHandshakeTimeout:   5 * time.Second,
+		ResponseHeaderTimeout: 6 * time.Second,
+		DisableKeepAlives:     true,
+		DialContext: func(dctx context.Context, network, addr string) (net.Conn, error) {
+			host, port, err := net.SplitHostPort(addr)
+			if err != nil {
+				return nil, err
+			}
+			ips, err := net.DefaultResolver.LookupIPAddr(dctx, host)
+			if err != nil || len(ips) == 0 {
+				return nil, fmt.Errorf("DNS lookup failed for %s", host)
+			}
+			for _, ip := range ips {
+				if isBlockedEduIP(ip.IP) {
+					return nil, fmt.Errorf("blocked non-public address: %s", ip.IP.String())
+				}
+			}
+			return dialer.DialContext(dctx, network, net.JoinHostPort(ips[0].IP.String(), port))
+		},
+	}
 	if strings.TrimSpace(proxyURL) != "" {
-		if pu, err := url.Parse(strings.TrimSpace(proxyURL)); err == nil {
+		rawProxy := strings.TrimSpace(proxyURL)
+		if pu, err := url.Parse(rawProxy); err == nil && (pu.Scheme == "http" || pu.Scheme == "https" || pu.Scheme == "socks5") && pu.Host != "" {
 			tr.Proxy = http.ProxyURL(pu)
 		}
 	}
-	client := &http.Client{Transport: tr, Timeout: 10 * time.Second}
+	defer tr.CloseIdleConnections()
+	client := &http.Client{
+		Transport: tr,
+		Timeout:   10 * time.Second,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 3 || (req.URL.Scheme != "http" && req.URL.Scheme != "https") {
+				return http.ErrUseLastResponse
+			}
+			return nil
+		},
+	}
 
 	counts := make(map[string]int)
 	queries := []string{
@@ -390,6 +432,9 @@ func fetchHomepageTitle(ctx context.Context, client *http.Client, domain string)
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 128*1024))
 		resp.Body.Close()
 		cancel()
+		if resp.StatusCode >= 400 {
+			continue
+		}
 		if m := htmlTitleRe.FindSubmatch(raw); len(m) >= 2 {
 			t := decodeTitleUTF8(m[1])
 			if t != "" {

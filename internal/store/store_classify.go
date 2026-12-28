@@ -84,11 +84,11 @@ func (s *Store) BatchIgnoreSimilar(targetID int64, field, value, matchMode strin
 	args := []any{value}
 	switch matchMode {
 	case "prefix":
-		cond = col + " LIKE ?"
-		args = []any{value + "%"}
+		cond = col + ` LIKE ? ESCAPE '\'`
+		args = []any{escapeLike(value) + "%"}
 	case "contains":
-		cond = col + " LIKE ?"
-		args = []any{"%" + value + "%"}
+		cond = col + ` LIKE ? ESCAPE '\'`
+		args = []any{"%" + escapeLike(value) + "%"}
 	}
 	if targetID > 0 {
 		cond += ` AND target_id = ?`
@@ -97,7 +97,7 @@ func (s *Store) BatchIgnoreSimilar(targetID int64, field, value, matchMode strin
 	if excludeIgnored {
 		cond += ` AND ignored = 0`
 	}
-	res, err := s.wdb.Exec(`UPDATE assets SET ignored = 1 WHERE `+cond, args...)
+	res, err := s.wdb.Exec(`UPDATE assets SET ignored = 1, effective_online = 0 WHERE `+cond, args...)
 	if err != nil {
 		return 0, err
 	}

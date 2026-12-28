@@ -501,8 +501,7 @@ func httpGetEx(ctx context.Context, rawURL string, headers map[string]string, pr
 		DialContext:           (&net.Dialer{Timeout: 8 * time.Second}).DialContext,
 		TLSHandshakeTimeout:   10 * time.Second,
 		ResponseHeaderTimeout: 20 * time.Second,
-		MaxIdleConns:          32,
-		IdleConnTimeout:       30 * time.Second,
+		DisableKeepAlives:     true,
 	}
 	if strings.TrimSpace(proxyURL) != "" {
 		if pu, err := url.Parse(strings.TrimSpace(proxyURL)); err == nil {
@@ -511,6 +510,7 @@ func httpGetEx(ctx context.Context, rawURL string, headers map[string]string, pr
 	} else if useEnvProxy {
 		tr.Proxy = http.ProxyFromEnvironment
 	}
+	defer tr.CloseIdleConnections()
 	client := &http.Client{Transport: tr, Timeout: timeout}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -578,7 +578,8 @@ func (p *hackerTargetPlugin) Discover(ctx context.Context, root string, cfg Conf
 		return nil, err
 	}
 	text := string(body)
-	if strings.Contains(text, "API count exceeded") || strings.Contains(text, "error") {
+	low := strings.ToLower(strings.TrimSpace(text))
+	if strings.Contains(text, "API count exceeded") || strings.HasPrefix(low, "error") {
 		return nil, fmt.Errorf("限流额度用尽")
 	}
 	var out []string
@@ -697,7 +698,9 @@ func fofaBaseURL(raw string) (string, error) {
 		return "", fmt.Errorf("FOFA 接口地址仅支持 http/https 协议")
 	}
 	p := strings.TrimRight(u.Path, "/")
-	p = strings.TrimSuffix(p, "/api/v1")
+	if idx := strings.Index(strings.ToLower(p), "/api/v1"); idx >= 0 {
+		p = p[:idx]
+	}
 	p = strings.TrimRight(p, "/")
 	u.Path = p
 	u.RawQuery = ""
@@ -873,7 +876,10 @@ func TestFofa(ctx context.Context, baseURL, key string) (*FofaAccountInfo, error
 	reqURL := base + "/api/v1/info/my?" + params.Encode()
 	body, err := httpGetDirect(ctx, reqURL, nil, 18*time.Second)
 	if err != nil {
-		return nil, err
+		msg := err.Error()
+		msg = strings.ReplaceAll(msg, key, "***")
+		msg = strings.ReplaceAll(msg, url.QueryEscape(key), "***")
+		return nil, fmt.Errorf("%s", msg)
 	}
 	var resp struct {
 		Error          bool   `json:"error"`

@@ -67,8 +67,9 @@ func isIntranetPublished(a *model.Asset) bool {
 	if a.StatusCode != 200 && a.StatusCode != 403 && a.StatusCode != 404 && a.StatusCode != 483 && a.StatusCode != 488 {
 		return false
 	}
+	lowT := strings.ToLower(a.Title)
 	for _, kw := range []string{"内网资源访问", "仅限内网", "校内访问", "校园网内访问", "内网访问", "请使用vpn", "请连接vpn", "校外访问请", "仅限校园网", "内网资源", "通过vpn访问", "carsi"} {
-		if strings.Contains(a.Title, kw) {
+		if strings.Contains(lowT, kw) {
 			return true
 		}
 	}
@@ -134,7 +135,6 @@ func evaluateServiceStateBase(a *model.Asset, contentLengthBaseline int, proxyDe
 
 	t := strings.TrimSpace(a.Title)
 	lt := strings.ToLower(t)
-	srv := strings.ToLower(a.Server)
 
 	if strings.Contains(lt, "非法域名") || strings.Contains(lt, "域名未绑定") || strings.Contains(lt, "未绑定域名") ||
 		strings.Contains(lt, "域名未配置") || strings.Contains(lt, "default server") && a.StatusCode >= 400 ||
@@ -167,12 +167,6 @@ func evaluateServiceStateBase(a *model.Asset, contentLengthBaseline int, proxyDe
 
 	if a.StatusCode == 503 && t == "" && hasCustomPortHost(a.Host) {
 		return model.ServiceStateProxyDefault
-	}
-
-	if isSquidBody(t, a.Server, a.TechStack) || strings.Contains(srv, "squid") || model.HasTag(a.RiskTags, "squid_proxy") {
-		if a.StatusCode >= 400 {
-			return model.ServiceStateProxyDefault
-		}
 	}
 
 	if isWAFBlock(a) {

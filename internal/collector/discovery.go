@@ -45,7 +45,7 @@ var (
 		"ky", "kyc", "kjc", "kyc2", "kygl", "research", "sci", "sc", "keyan", "lab", "labs", "sys", "national", "skl", "gjs",
 		"xk", "xkb", "xkgl", "pgrs", "degree", "thesis", "lunwen", "bylw", "bkcx", "cxcy", "innovation",
 		"finance", "cw", "cwc", "pay", "pay2", "jf", "jfw", "jfgl", "sfb", "sf", "sfz", "charge", "paycenter",
-		"ecard", "card", "ykt", "yktfw", "campuscard", "一卡通", "hq", "hqc", "hqgl", "bwc", "bwb", "保卫", "gh", "jj", "jjc",
+		"ecard", "card", "ykt", "yktfw", "campuscard", "hq", "hqc", "hqgl", "bwc", "bwb", "gh", "jj", "jjc",
 		"rs", "rsc", "hr", "renshi", "rczp", "zp", "zhaopin", "recruit", "hr2", "teacher", "faculty", "szdw",
 		"zzb", "zuzhibu", "xcb", "xuanchuan", "dzb", "office2", "xb", "bgs", "dangban", "xiaoban", "archives", "dag", "da",
 		"gjc", "fao", "oic", "wsb", "intl", "international", "foreign", "sie", "gjxy", "hww", "hw",
@@ -66,10 +66,10 @@ var (
 		"ad", "dc", "dc1", "dc2", "adfs", "adfs2", "kerberos", "sso2", "cas2", "auth2", "oauth", "oauth2", "openid",
 		"wiki2", "faq", "ticket", "itsm", "servicedesk", "desk", "feedback", "suggest", "survey", "wjx", "vote", "tp",
 		"library2", "libproxy", "librarian", "reader", "read", "ebook", "ebooks", "cnki", "wanfang", "vip", "scholar", "discovery",
-		"calis", "cashl", "carSi", "carsi", "edugain", "shibboleth", "sp", "idp2", "meta",
+		"calis", "cashl", "carsi", "edugain", "shibboleth", "sp", "idp2", "meta",
 		"af", "security", "sec", "anquan", "safe", "cert", "ca", "pki", "sm2", "gm", "guomi", "encrypt",
 		"room", "classroom", "jiaoshi", "js", "jszy", "attendance", "kq", "kaoqin", "signin", "sign",
-		"dorm", "sushe", "ssgl", "宿舍", "meng", "access", "enter", "door", "menjin", "mj",
+		"dorm", "sushe", "ssgl", "meng", "access", "enter", "door", "menjin", "mj",
 		"bus", "shuttle", "vehicle", "cheliang", "car", "park", "parking", "tingche", "tc",
 		"campus", "xiaoyuan", "main", "index", "default", "front", "web", "site", "sites", "page",
 		"sports", "sport", "tyb", "tiyu", "gym", "stadium", "pe", "health", "hospital", "xyy", "yiyuan", "clinic", "med",
@@ -1123,10 +1123,19 @@ func (c *Collector) ExpandByIPCerts(ctx context.Context, rootDomain string, asse
 	}
 
 	grabCert := func(addr, port, sni string) {
-		dialer := &net.Dialer{Timeout: 3 * time.Second}
-		cfg := &tls.Config{InsecureSkipVerify: true, ServerName: sni}
-		conn, err := tls.DialWithDialer(dialer, "tcp", net.JoinHostPort(addr, port), cfg)
+		tctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		dialer := &tls.Dialer{
+			NetDialer: &net.Dialer{Timeout: 3 * time.Second},
+			Config:    &tls.Config{InsecureSkipVerify: true, ServerName: sni},
+		}
+		rawConn, err := dialer.DialContext(tctx, "tcp", net.JoinHostPort(addr, port))
 		if err != nil {
+			return
+		}
+		conn, ok := rawConn.(*tls.Conn)
+		if !ok {
+			_ = rawConn.Close()
 			return
 		}
 		state := conn.ConnectionState()
@@ -1371,34 +1380,36 @@ func (c *Collector) DiscoverByNestedPrefixes(ctx context.Context, rootDomain str
 		}
 		zoneChildren[z][h] = true
 	}
-	var zones []string
+	var candZones []string
 	for z, ch := range zoneChildren {
 		_, apexKnown := existing[z]
 		if (len(ch) < 2 && !apexKnown) || isDiscoveryNoiseHost("x."+z, root) {
 			continue
 		}
-		// Skip DNS-wildcard parent zones (known ZoneIPs or confirmed by random-label probe)
 		if wc != nil {
 			if set := wc.ZoneIPs(z); len(set) > 0 {
 				continue
 			}
 		}
+		candZones = append(candZones, z)
+	}
+	sort.Slice(candZones, func(i, j int) bool {
+		if len(zoneChildren[candZones[i]]) != len(zoneChildren[candZones[j]]) {
+			return len(zoneChildren[candZones[i]]) > len(zoneChildren[candZones[j]])
+		}
+		return candZones[i] < candZones[j]
+	})
+	var zones []string
+	for _, z := range candZones {
+		if len(zones) >= 8 || ctx.Err() != nil {
+			break
+		}
 		rprobe := fmt.Sprintf("zorvyn-nc-%d.%s", time.Now().UnixNano()%1000000000+100000000, z)
-		// Only skip when the random probe actually resolves (wildcard DNS). A transient DoH/OS
-		// uncertainty (unc=true) must NOT disqualify a non-wildcard zone like fanya.target-a.edu.cn.
+		// Only skip when the random probe actually resolves (wildcard DNS).
 		if ips, _ := ResolveRealIPsDetailed(ctx, rprobe); len(ips) > 0 {
 			continue
 		}
 		zones = append(zones, z)
-	}
-	sort.Slice(zones, func(i, j int) bool {
-		if len(zoneChildren[zones[i]]) != len(zoneChildren[zones[j]]) {
-			return len(zoneChildren[zones[i]]) > len(zoneChildren[zones[j]])
-		}
-		return zones[i] < zones[j]
-	})
-	if len(zones) > 8 {
-		zones = zones[:8]
 	}
 
 	// Priority nested teaching-platform pairs: Chinese universities routinely mount course

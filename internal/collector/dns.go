@@ -133,8 +133,9 @@ func stabilizeIPPool(host string, ips []string) []string {
 	// private-only answer (e.g. campus VPN DNS returning 10.10.8.41 when DoH timed out).
 	// Public migrations must also be public so a transient LAN resolver never clears them.
 	if poolPub > 0 && incomingPub == 0 {
+		out := sortedPoolIPs(pool.ips)
 		dnsCacheStore.Unlock()
-		return sortedPoolIPs(pool.ips)
+		return out
 	}
 	overlap := 0
 	for ip := range incoming {
@@ -210,7 +211,6 @@ func stabilizeIPPool(host string, ips []string) []string {
 		// disjoint answers still show overlap==0 to confirm a real migration).
 		pool.updated = now
 		dnsCacheStore.pools[host] = pool
-		dnsCacheStore.Unlock()
 		unionView := make(map[string]bool, len(pool.ips)+len(incoming))
 		for ip := range pool.ips {
 			unionView[ip] = true
@@ -218,7 +218,9 @@ func stabilizeIPPool(host string, ips []string) []string {
 		for ip := range incoming {
 			unionView[ip] = true
 		}
-		return sortedPoolIPs(unionView)
+		out := sortedPoolIPs(unionView)
+		dnsCacheStore.Unlock()
+		return out
 	}
 	if len(pool.ips) == 0 || migrationConfirmed {
 		// Fresh start or confirmed clean migration: replace pool
@@ -262,6 +264,16 @@ func stabilizeIPPool(host string, ips []string) []string {
 	}
 	out := sortedPoolIPs(pool.ips)
 	pool.updated = now
+	if len(dnsCacheStore.pools) > 20000 {
+		for k, v := range dnsCacheStore.pools {
+			if now.Sub(v.updated) > 30*time.Minute {
+				delete(dnsCacheStore.pools, k)
+			}
+		}
+		if len(dnsCacheStore.pools) > 20000 {
+			dnsCacheStore.pools = make(map[string]dnsPoolEntry)
+		}
+	}
 	dnsCacheStore.pools[host] = pool
 	dnsCacheStore.Unlock()
 	return out
@@ -341,8 +353,25 @@ func getCachedDNS(host string) ([]string, bool, bool) {
 }
 
 func putCachedDNS(host string, ips []string, uncertain bool) {
+	now := time.Now()
 	dnsCacheStore.Lock()
-	dnsCacheStore.items[host] = dnsCacheEntry{ips: append([]string(nil), ips...), uncertain: uncertain, at: time.Now()}
+	if len(dnsCacheStore.items) > 20000 {
+		for k, e := range dnsCacheStore.items {
+			ttl := dnsCacheTTL
+			if e.uncertain {
+				ttl = dnsUncertainCacheTTL
+			} else if len(e.ips) == 0 {
+				ttl = dnsNegCacheTTL
+			}
+			if now.Sub(e.at) > ttl {
+				delete(dnsCacheStore.items, k)
+			}
+		}
+		if len(dnsCacheStore.items) > 20000 {
+			dnsCacheStore.items = make(map[string]dnsCacheEntry)
+		}
+	}
+	dnsCacheStore.items[host] = dnsCacheEntry{ips: append([]string(nil), ips...), uncertain: uncertain, at: now}
 	dnsCacheStore.Unlock()
 }
 

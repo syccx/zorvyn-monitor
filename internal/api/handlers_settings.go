@@ -2,10 +2,12 @@ package api
 
 import (
 	"context"
+	"encoding/csv"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -51,7 +53,10 @@ func (s *Server) handleTestFofa(w http.ResponseWriter, r *http.Request) {
 		BaseURL string `json:"base_url"`
 		Key     string `json:"key"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&body)
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, 400, "invalid JSON")
+		return
+	}
 	cfg := s.store.GetPluginConfig()
 	baseURL := strings.TrimSpace(body.BaseURL)
 	if baseURL == "" {
@@ -61,7 +66,11 @@ func (s *Server) handleTestFofa(w http.ResponseWriter, r *http.Request) {
 	usingSavedKey := key == "" || key == store.MaskedSecretPlaceholder
 	if usingSavedKey {
 		key = cfg.FofaKey
-		if !sameOriginOrEmpty(body.BaseURL, cfg.FofaURL) {
+		savedBase := cfg.FofaURL
+		if strings.TrimSpace(savedBase) == "" {
+			savedBase = "https://fofa.info"
+		}
+		if !sameOriginOrEmpty(body.BaseURL, savedBase) {
 			writeErr(w, 400, "为防止已保存的密钥泄露，使用已保存 Key 测试时接口地址须与当前已保存地址一致（或先输入新 Key / 先保存设置）")
 			return
 		}
@@ -93,12 +102,21 @@ func (s *Server) handleTestWebhook(w http.ResponseWriter, r *http.Request) {
 		CreatedAt: time.Now(),
 	}}
 	secret := body.WebhookSecret
-	if strings.TrimSpace(secret) == "" {
-		// Never echo a saved secret to the browser; when testing the saved digest URL
+	if strings.TrimSpace(secret) == "" || strings.TrimSpace(secret) == store.MaskedSecretPlaceholder {
+		// Never echo a saved secret to the browser; when testing the saved digest or target URL
 		// whose signing secret is configured, use it server-side so signing passes.
+		secret = ""
+		reqURL := strings.TrimSpace(body.WebhookURL)
 		saved := s.store.GetPluginConfig()
-		if strings.TrimSpace(body.WebhookURL) == strings.TrimSpace(saved.DigestWebhookURL) {
+		if reqURL == strings.TrimSpace(saved.DigestWebhookURL) && saved.DigestWebhookSecret != "" {
 			secret = saved.DigestWebhookSecret
+		} else if targets, err := s.store.ListTargets(); err == nil {
+			for _, t := range targets {
+				if reqURL == strings.TrimSpace(t.WebhookURL) && t.WebhookSecret != "" {
+					secret = t.WebhookSecret
+					break
+				}
+			}
 		}
 	}
 	if err := notifier.SendWebhookWithOptions(body.WebhookURL, secret, testTarget, testEvents); err != nil {
@@ -161,14 +179,46 @@ func (s *Server) handleListPlugins(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleSaveSettings(w http.ResponseWriter, r *http.Request) {
+	s.settingsMu.Lock()
+	defer s.settingsMu.Unlock()
 	saved := s.store.GetPluginConfig()
 	cfg := saved
 	if err := json.NewDecoder(r.Body).Decode(&cfg); err != nil {
 		writeErr(w, 400, "invalid JSON")
 		return
 	}
+	inFofaKey := strings.TrimSpace(cfg.FofaKey)
+	inAIKey := strings.TrimSpace(cfg.AIAPIKey)
+	inDigestSecret := strings.TrimSpace(cfg.DigestWebhookSecret)
 	store.MergePluginConfigSecrets(&saved, &cfg)
+	// Prevent origin-swap secret exfiltration via PUT /api/settings: if the endpoint origin
+	// changes without supplying a fresh secret, clear the inherited saved secret.
+	savedFofa := strings.TrimSpace(saved.FofaURL)
+	if savedFofa == "" {
+		savedFofa = "https://fofa.info"
+	}
+	newFofa := strings.TrimSpace(cfg.FofaURL)
+	if newFofa == "" {
+		newFofa = "https://fofa.info"
+	}
+	if (inFofaKey == "" || inFofaKey == store.MaskedSecretPlaceholder) && normalizeBaseOrigin(newFofa) != normalizeBaseOrigin(savedFofa) {
+		cfg.FofaKey = ""
+	}
+	if (inAIKey == "" || inAIKey == store.MaskedSecretPlaceholder) && !sameOriginOrEmpty(cfg.AIBaseURL, saved.AIBaseURL) {
+		cfg.AIAPIKey = ""
+	}
+	if (inDigestSecret == "" || inDigestSecret == store.MaskedSecretPlaceholder) && strings.TrimSpace(cfg.DigestWebhookURL) != strings.TrimSpace(saved.DigestWebhookURL) {
+		cfg.DigestWebhookSecret = ""
+	}
 	cfg = store.NormalizePluginConfig("", cfg)
+	if wf := strings.TrimSpace(cfg.PrefixWordlistFile); wf != "" {
+		clean := filepath.Clean(wf)
+		if filepath.IsAbs(clean) || strings.HasPrefix(clean, "..") || !strings.HasPrefix(filepath.ToSlash(clean), "wordlists/") {
+			writeErr(w, 400, "自定义词典文件仅允许存放在 wordlists/ 目录下（禁止绝对路径或 .. 穿越）")
+			return
+		}
+		cfg.PrefixWordlistFile = clean
+	}
 	if cfg.PortScanHostLimit < 10 {
 		cfg.PortScanHostLimit = 10
 	} else if cfg.PortScanHostLimit > 500 {
@@ -189,20 +239,32 @@ func (s *Server) handleSendDigest(w http.ResponseWriter, r *http.Request) {
 		raw, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))
 		if len(strings.TrimSpace(string(raw))) > 0 {
 			var keys map[string]json.RawMessage
-			if json.Unmarshal(raw, &keys) == nil {
-				if _, hasURL := keys["digest_webhook_url"]; hasURL {
-
-					merged := s.store.GetPluginConfig()
-					if json.Unmarshal(raw, &merged) == nil {
-						if merged.AIAPIKey == store.MaskedSecretPlaceholder {
-							merged.AIAPIKey = s.store.GetPluginConfig().AIAPIKey
-						}
-						if merged.DigestWebhookSecret == store.MaskedSecretPlaceholder {
-							merged.DigestWebhookSecret = s.store.GetPluginConfig().DigestWebhookSecret
-						}
-						override = &merged
-					}
+			if err := json.Unmarshal(raw, &keys); err != nil {
+				writeErr(w, 400, "invalid JSON")
+				return
+			}
+			if _, hasURL := keys["digest_webhook_url"]; hasURL {
+				saved := s.store.GetPluginConfig()
+				merged := saved
+				if err := json.Unmarshal(raw, &merged); err != nil {
+					writeErr(w, 400, "invalid JSON")
+					return
 				}
+				if merged.AIAPIKey == "" || merged.AIAPIKey == store.MaskedSecretPlaceholder {
+					if saved.AIAPIKey != "" && !sameOriginOrEmpty(merged.AIBaseURL, saved.AIBaseURL) {
+						writeErr(w, 400, "为防止已保存的 AI 密钥泄露，使用已保存 Key 发送日报时接口地址须与当前已保存地址一致")
+						return
+					}
+					merged.AIAPIKey = saved.AIAPIKey
+				}
+				if merged.DigestWebhookSecret == "" || merged.DigestWebhookSecret == store.MaskedSecretPlaceholder {
+					if saved.DigestWebhookSecret != "" && strings.TrimSpace(merged.DigestWebhookURL) != strings.TrimSpace(saved.DigestWebhookURL) {
+						writeErr(w, 400, "为防止已保存的 Webhook 加签密钥泄露，更换推送地址时请重新填写签名密钥")
+						return
+					}
+					merged.DigestWebhookSecret = saved.DigestWebhookSecret
+				}
+				override = &merged
 			}
 		}
 	}
@@ -260,16 +322,24 @@ func (s *Server) handleEduImport(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "school list text is required")
 		return
 	}
+	const maxImportRows = 5000
 	var entries []edu.SchoolEntry
 	seen := make(map[string]struct{})
 	for _, rawLine := range strings.Split(body.Text, "\n") {
+		if len(entries) >= maxImportRows {
+			break
+		}
 		line := strings.TrimSpace(strings.TrimPrefix(rawLine, "\uFEFF"))
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
 		var parts []string
 		if strings.Contains(line, ",") {
-			parts = strings.Split(line, ",")
+			if rec, err := csv.NewReader(strings.NewReader(line)).Read(); err == nil {
+				parts = rec
+			} else {
+				parts = strings.Split(line, ",")
+			}
 		} else if strings.Contains(line, "\t") {
 			parts = strings.Split(line, "\t")
 		} else {
@@ -302,7 +372,12 @@ func (s *Server) handleEduImport(w http.ResponseWriter, r *http.Request) {
 			dom = strings.TrimPrefix(dom, "http://")
 			dom = strings.TrimPrefix(dom, "www.")
 			dom = strings.Split(dom, "/")[0]
-			entry.Domain = dom
+			dom = strings.Split(dom, "?")[0]
+			if dom != "" {
+				if validDom, err := store.ValidateRootDomain(dom); err == nil {
+					entry.Domain = validDom
+				}
+			}
 		}
 		entries = append(entries, entry)
 	}
@@ -342,13 +417,9 @@ func (s *Server) handleCaptureScreenshot(w http.ResponseWriter, r *http.Request)
 		scheme = "https"
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), 35*time.Second)
 	defer cancel()
 	targetURL := scheme + "://" + asset.Host
-	if err := collector.ValidateScreenshotTarget(ctx, targetURL); err != nil {
-		writeErr(w, 400, err.Error())
-		return
-	}
 	shotPath, err := collector.CaptureScreenshot(ctx, targetURL, "screenshots", asset.Host)
 	if err != nil {
 		writeErr(w, 500, err.Error())

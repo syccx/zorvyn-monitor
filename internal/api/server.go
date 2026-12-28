@@ -5,16 +5,20 @@ import (
 	"io/fs"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync"
 	"zorvyn-monitor/internal/collector"
 	"zorvyn-monitor/internal/scheduler"
 	"zorvyn-monitor/internal/store"
 )
 
 type Server struct {
-	store     *store.Store
-	scheduler *scheduler.Scheduler
-	webFS     fs.FS
+	store      *store.Store
+	scheduler  *scheduler.Scheduler
+	webFS      fs.FS
+	settingsMu sync.Mutex
 }
 
 func NewServer(st *store.Store, sched *scheduler.Scheduler, webFS fs.FS) *Server {
@@ -69,10 +73,42 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/edu/resolve", s.handleEduResolve)
 	mux.HandleFunc("POST /api/edu/import", s.handleEduImport)
 
-	mux.Handle("/screenshots/", http.StripPrefix("/screenshots/", http.FileServer(http.Dir("screenshots"))))
+	mux.HandleFunc("GET /screenshots/{name}", s.handleServeScreenshot)
+	mux.HandleFunc("GET /screenshots/", func(w http.ResponseWriter, r *http.Request) {
+		writeErr(w, 404, "not found")
+	})
 	mux.Handle("/", webStaticHandler(s.webFS))
 
-	return securityHeadersMiddleware(csrfGuardMiddleware(mux))
+	return securityHeadersMiddleware(csrfGuardMiddleware(maxBodyMiddleware(mux)))
+}
+
+func maxBodyMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Body != nil && (r.Method == http.MethodPost || r.Method == http.MethodPut || r.Method == http.MethodPatch) {
+			limit := int64(1 << 20) // 1 MiB default
+			if r.URL.Path == "/api/edu/import" {
+				limit = 4 << 20 // 4 MiB for CSV school list imports
+			}
+			r.Body = http.MaxBytesReader(w, r.Body, limit)
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (s *Server) handleServeScreenshot(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	if name == "" || strings.Contains(name, "/") || strings.Contains(name, `\`) || strings.Contains(name, "..") || !strings.HasSuffix(strings.ToLower(name), ".png") {
+		writeErr(w, 404, "not found")
+		return
+	}
+	path := filepath.Join("screenshots", name)
+	fi, err := os.Lstat(path)
+	if err != nil || !fi.Mode().IsRegular() {
+		writeErr(w, 404, "not found")
+		return
+	}
+	w.Header().Set("Content-Type", "image/png")
+	http.ServeFile(w, r, path)
 }
 
 // csrfGuardMiddleware blocks cross-site state-changing browser requests (so a malicious

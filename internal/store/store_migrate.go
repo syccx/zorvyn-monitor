@@ -93,8 +93,9 @@ func (s *Store) migrate() error {
 		PRIMARY KEY (target_id, host)
 	);
 
-	CREATE INDEX IF NOT EXISTS idx_assets_target ON assets(target_id);
 	CREATE INDEX IF NOT EXISTS idx_events_target_time ON asset_events(target_id, created_at DESC);
+	CREATE INDEX IF NOT EXISTS idx_events_target_id ON asset_events(target_id, id DESC);
+	CREATE INDEX IF NOT EXISTS idx_events_dedup ON asset_events(target_id, host, event_type, created_at DESC);
 	CREATE INDEX IF NOT EXISTS idx_events_host ON asset_events(host, created_at DESC);
 	`
 	if _, err := s.wdb.Exec(schema); err != nil {
@@ -161,6 +162,7 @@ func (s *Store) migrate() error {
 
 	extraIndexes := []string{
 		`CREATE INDEX IF NOT EXISTS idx_assets_target_state ON assets(target_id, service_state)`,
+		`CREATE INDEX IF NOT EXISTS idx_assets_ignored ON assets(target_id, host) WHERE ignored = 1`,
 		`CREATE INDEX IF NOT EXISTS idx_events_created ON asset_events(created_at DESC)`,
 		`CREATE INDEX IF NOT EXISTS idx_events_type ON asset_events(event_type)`,
 	}

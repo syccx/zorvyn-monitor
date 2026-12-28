@@ -30,15 +30,24 @@ func ValidateScreenshotTarget(ctx context.Context, rawURL string) error {
 	if strings.EqualFold(host, "localhost") {
 		return fmt.Errorf("不允许对本机回环地址截图")
 	}
-	lookupCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
-	defer cancel()
-	ips, err := net.DefaultResolver.LookupIPAddr(lookupCtx, host)
-	if err != nil || len(ips) == 0 {
-		return fmt.Errorf("无法解析截图目标 IP: %s", host)
+	isBlockedIP := func(ipObj net.IP) bool {
+		return ipObj.IsLoopback() || ipObj.IsLinkLocalUnicast() || ipObj.IsLinkLocalMulticast() || ipObj.IsUnspecified() || ipObj.IsInterfaceLocalMulticast()
 	}
-	for _, ip := range ips {
-		ipObj := ip.IP
-		if ipObj.IsLoopback() || ipObj.IsLinkLocalUnicast() || ipObj.IsLinkLocalMulticast() || ipObj.IsUnspecified() || ipObj.IsInterfaceLocalMulticast() {
+	if ipObj := net.ParseIP(host); ipObj != nil {
+		if isBlockedIP(ipObj) {
+			return fmt.Errorf("出于安全考虑禁止对本机回环/链路本地(云元数据)地址截图: %s (%s)", host, ipObj.String())
+		}
+		return nil
+	}
+	// Resolve via ResolveRealIPs so TUN Fake-IP (127.255.x.x / 198.18.x.x) does not
+	// falsely block legitimate public domains.
+	realIPs := ResolveRealIPs(ctx, host)
+	if len(realIPs) == 0 {
+		return fmt.Errorf("无法解析截图目标真实 IP: %s", host)
+	}
+	for _, rawIP := range realIPs {
+		ipObj := net.ParseIP(rawIP)
+		if ipObj != nil && isBlockedIP(ipObj) {
 			return fmt.Errorf("出于安全考虑禁止对本机回环/链路本地(云元数据)地址截图: %s (%s)", host, ipObj.String())
 		}
 	}
@@ -83,11 +92,15 @@ func CaptureScreenshot(ctx context.Context, targetURL string, outDir string, hos
 	}
 	defer os.RemoveAll(tmpProfile)
 
+	parsedURL, err := url.Parse(strings.TrimSpace(targetURL))
+	if err != nil {
+		return "", fmt.Errorf("截图目标 URL 无效")
+	}
+	normalizedURL := parsedURL.String()
+
 	runCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	// Keep Chromium's sandbox enabled (do NOT pass --no-sandbox) when rendering untrusted
-	// target pages; isolated user-data-dir + no first run keeps it non-interactive.
-	cmd := exec.CommandContext(runCtx, browser,
+	args := []string{
 		"--headless=new",
 		"--disable-dev-shm-usage",
 		"--disable-gpu",
@@ -99,11 +112,16 @@ func CaptureScreenshot(ctx context.Context, targetURL string, outDir string, hos
 		"--run-all-compositor-stages-before-draw",
 		"--virtual-time-budget=8000",
 		"--user-agent=Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-		"--user-data-dir="+tmpProfile,
+		"--user-data-dir=" + tmpProfile,
 		"--window-size=1440,900",
-		"--screenshot="+absOut,
-		targetURL,
-	)
+		"--screenshot=" + absOut,
+	}
+	if shouldDisableBrowserSandbox() || os.Getenv("ZORVYN_BROWSER_NO_SANDBOX") == "1" {
+		args = append(args, "--no-sandbox")
+	}
+	args = append(args, normalizedURL)
+	cmd := exec.CommandContext(runCtx, browser, args...)
+	configureBrowserProc(cmd)
 	if err := cmd.Run(); err != nil {
 		return "", fmt.Errorf("截图失败: %w", err)
 	}

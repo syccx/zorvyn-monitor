@@ -54,6 +54,9 @@ func targetStatsOf(summaries map[int64]store.TargetSummary, targetID int64) ai.T
 // webhook when set, otherwise the global digest webhook. It reports whether a push
 // actually happened (no channel configured means nothing to send).
 func (s *Scheduler) pushSchoolInsight(ctx context.Context, cfg plugin.Config, target model.Target, report ai.Report) (bool, error) {
+	if ctx.Err() != nil {
+		return false, ctx.Err()
+	}
 	webhookURL := strings.TrimSpace(target.WebhookURL)
 	secret := strings.TrimSpace(target.WebhookSecret)
 	if webhookURL == "" {
@@ -64,8 +67,11 @@ func (s *Scheduler) pushSchoolInsight(ctx context.Context, cfg plugin.Config, ta
 		return false, nil
 	}
 	body := renderInsight(ctx, cfg, report)
+	if ctx.Err() != nil {
+		return false, ctx.Err()
+	}
 	title := fmt.Sprintf("【Zorvyn 监控助手】%s 资产变动分析", report.School)
-	if err := notifier.SendRendered(webhookURL, secret, title, body); err != nil {
+	if err := notifier.SendRenderedContext(ctx, webhookURL, secret, title, body); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -172,9 +178,22 @@ func (s *Scheduler) sendSchoolDigests(ctx context.Context, cfg plugin.Config, di
 	}
 	var firstErr error
 	for i, d := range digests {
+		if ctx.Err() != nil {
+			if firstErr == nil {
+				firstErr = ctx.Err()
+			}
+			break
+		}
 		if i > 0 && digestPushInterval > 0 {
-			// Pace the pushes so the robot rate limit is respected.
-			time.Sleep(digestPushInterval)
+			// Pace the pushes while honoring shutdown cancellation.
+			select {
+			case <-ctx.Done():
+				if firstErr == nil {
+					firstErr = ctx.Err()
+				}
+				return firstErr
+			case <-time.After(digestPushInterval):
+			}
 		}
 		report := ai.BuildReport(d.target, targetStatsOf(summaries, d.target.ID), d.events, "过去 24 小时")
 		pushed, err := s.pushSchoolInsight(ctx, cfg, d.target, report)
