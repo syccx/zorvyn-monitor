@@ -32,7 +32,7 @@
     }
   </script>
   <style>
-    html { font-size: 21px; -webkit-text-size-adjust: 100%; }
+    html { font-size: 16px; -webkit-text-size-adjust: 100%; }
     :root {
       color-scheme: dark;
       --font-sans: "Inter", "Zorvyn SC", "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
@@ -119,16 +119,16 @@
     button:focus-visible, a:focus-visible { outline: 2px solid rgba(16, 185, 129, 0.5); outline-offset: 2px; }
 
     /* Filter controls — align naturally with rem-based heights */
-    .chk-pill { display: inline-flex !important; align-items: center; gap: 7px; padding: 6px 12px !important; border-radius: 8px; white-space: nowrap; font-size: 13.5px !important; }
-    .seg { display: inline-flex; align-items: center; padding: 4px; border-radius: 8px; background: rgba(0, 0, 0, 0.45); border: 1px solid rgba(255, 255, 255, 0.1); font-size: 13.5px; gap: 2px; }
-    .seg > button { padding: 4px 12px !important; border-radius: 6px; line-height: 1.4; white-space: nowrap; }
+    .chk-pill { display: inline-flex !important; align-items: center; gap: 6px; padding: 5px 10px !important; border-radius: 8px; white-space: nowrap; font-size: 12.5px !important; }
+    .seg { display: inline-flex; align-items: center; padding: 3px; border-radius: 8px; background: rgba(0, 0, 0, 0.45); border: 1px solid rgba(255, 255, 255, 0.1); font-size: 12.5px; gap: 2px; }
+    .seg > button { padding: 4px 10px !important; border-radius: 6px; line-height: 1.4; white-space: nowrap; }
 
     /* Tables */
     thead { background: rgba(255, 255, 255, 0.03); color: #D4D4D8; }
     thead th {
       font-family: var(--font-sans);
       font-weight: 500;
-      font-size: 13.5px;
+      font-size: 12.5px;
       letter-spacing: 0.02em;
       color: #D4D4D8;
       border-bottom: 1px solid rgba(255, 255, 255, 0.07);
@@ -176,13 +176,13 @@
   <div id="app" v-cloak class="flex min-h-screen">
     <div v-if="mobileNavOpen" class="fixed inset-0 bg-black/70 z-40 lg:hidden" @click="mobileNavOpen = false"></div>
     <!-- Left Sidebar -->
-    <aside :class="[mobileNavOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0', sidebarCollapsed ? 'lg:w-[68px]' : 'w-64 lg:w-[258px]']" class="fixed lg:sticky top-0 left-0 z-50 lg:z-20 w-64 lg:w-[258px] sidebar flex flex-col shrink-0 h-screen transition-all duration-200">
-      <div :class="sidebarCollapsed ? 'lg:px-0 lg:justify-center' : 'px-3.5'" class="h-16 px-3.5 flex items-center gap-2.5 border-b divider shrink-0">
-        <div class="w-9 h-9 rounded-lg bg-gradient-to-br from-emerald-400 to-teal-500 text-slate-950 flex items-center justify-center font-bold text-base shadow-lg shadow-emerald-500/20 shrink-0" :title="sidebarCollapsed ? 'Zorvyn 监控助手' : ''">
-          <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10"/><path d="m9 12 2 2 4-4"/></svg>
+    <aside :class="[mobileNavOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0', sidebarCollapsed ? 'lg:w-[68px]' : 'w-60 lg:w-60']" class="fixed lg:sticky top-0 left-0 z-50 lg:z-20 w-60 sidebar flex flex-col shrink-0 h-screen transition-all duration-200">
+      <div :class="sidebarCollapsed ? 'lg:px-0 lg:justify-center' : 'px-3.5'" class="h-14 px-3.5 flex items-center gap-2.5 border-b divider shrink-0">
+        <div class="w-8 h-8 rounded-lg bg-gradient-to-br from-emerald-400 to-teal-500 text-slate-950 flex items-center justify-center font-bold text-sm shadow-lg shadow-emerald-500/20 shrink-0" :title="sidebarCollapsed ? 'Zorvyn 监控助手' : ''">
+          <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10"/><path d="m9 12 2 2 4-4"/></svg>
         </div>
         <div :class="sidebarCollapsed ? 'lg:hidden' : ''" class="min-w-0 flex-1">
-          <div class="text-[15px] font-semibold tracking-tight text-white truncate">Zorvyn 监控助手</div>
+          <div class="text-sm font-semibold tracking-tight text-white whitespace-nowrap">Zorvyn 监控助手</div>
           <div class="text-[11px] font-mono text-emerald-400/90">v1.0 · EASM</div>
         </div>
         <button @click="toggleSidebarCollapse" :class="sidebarCollapsed ? 'lg:hidden' : 'lg:flex'" class="hidden w-7 h-7 shrink-0 items-center justify-center rounded-md text-zinc-400 hover:text-white hover:bg-white/[0.06] cursor-pointer text-xs transition" title="折叠导航栏" aria-label="折叠导航栏">
@@ -197,7 +197,7 @@
           :class="[activeTab === nav.key
             ? 'bg-white/[0.08] text-white border-white/10 shadow-sm'
             : 'text-zinc-300 hover:text-white hover:bg-white/[0.04] border-transparent', sidebarCollapsed ? 'lg:justify-center lg:px-0' : 'justify-between px-3']"
-          class="relative w-full flex items-center justify-between px-3 py-2 rounded-lg text-[14px] font-medium border transition cursor-pointer">
+          class="relative w-full flex items-center justify-between px-3 py-2 rounded-lg text-sm font-medium border transition cursor-pointer">
           <span :class="sidebarCollapsed ? 'lg:gap-0' : 'gap-2.5'" class="flex items-center gap-2.5 min-w-0">
             <span class="w-4 h-4 flex items-center justify-center shrink-0" :class="activeTab === nav.key ? 'text-emerald-400' : 'text-zinc-400'" v-html="nav.svg"></span>
             <span :class="sidebarCollapsed ? 'lg:hidden' : ''" class="whitespace-nowrap truncate">{{ nav.label }}</span>
@@ -209,7 +209,7 @@
         </button>
       </nav>
 
-      <div :class="sidebarCollapsed ? 'lg:hidden' : ''" class="p-3 m-2.5 rounded-xl bg-white/[0.03] border border-white/[0.06] text-[12px] space-y-1.5">
+      <div :class="sidebarCollapsed ? 'lg:hidden' : ''" class="p-3 m-2.5 rounded-xl bg-white/[0.03] border border-white/[0.06] text-xs space-y-1.5">
         <div class="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">引擎状态</div>
         <div class="flex justify-between gap-2 text-zinc-200 whitespace-nowrap"><span>被动采集源</span><span class="font-mono text-emerald-400">{{ sourceHealth.freeText }}</span></div>
         <div class="flex justify-between gap-2 text-zinc-200 whitespace-nowrap" title="国内空间测绘：FOFA · Hunter · Quake（在「插件与设置」中配置 API Key）"><span>测绘 API</span><span class="font-mono" :class="sourceHealth.paidOn > 0 ? 'text-zinc-100' : 'text-zinc-400'">{{ sourceHealth.paidText }}</span></div>
