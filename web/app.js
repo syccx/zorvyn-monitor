@@ -48,6 +48,8 @@ createApp({
       return m;
     });
     const riskTagOptions = [
+      { k: 'secret_leak', l: 'JS敏感泄露' },
+      { k: 'honeypot_suspect', l: '疑似蜜罐/全开' },
       { k: 'unauth_risk', l: '未授权风险' },
       { k: 'login_form', l: '密码登录框' },
       { k: 'intranet_exposed', l: '内网映射暴露' },
@@ -177,6 +179,8 @@ createApp({
     const triageNoteDraft = ref('');
     const triageComparePrev = ref(false);
     const triageWorking = ref(false);
+    const triageFoldSimilar = ref(true);
+    const jsCluesLoadingId = ref(0);
     let wlPollTimer = null;
 
     const watchlistCategories = computed(() => {
@@ -709,6 +713,33 @@ createApp({
       return String(raw).split('\n').map(x => x.trim()).filter(Boolean);
     }
 
+    function clueBadgeClass(clue) {
+      const s = String(clue || '').toLowerCase();
+      if (s.startsWith('secret:')) return 'bg-rose-500/20 border-rose-500/45 text-rose-200 font-semibold';
+      if (s.startsWith('bucket:') || s.startsWith('intranet:')) return 'bg-amber-500/15 border-amber-500/35 text-amber-200';
+      if (s.startsWith('map:')) return 'bg-fuchsia-500/15 border-fuchsia-500/35 text-fuchsia-200';
+      if (s.startsWith('sub:')) return 'bg-sky-500/15 border-sky-500/35 text-sky-200';
+      return 'bg-black/40 border-white/[0.08] text-zinc-300';
+    }
+
+    async function extractJSClues(a) {
+      if (!a || !a.id || jsCluesLoadingId.value === a.id) return;
+      jsCluesLoadingId.value = a.id;
+      try {
+        const res = await apiJSON(`/api/assets/${a.id}/js-clues`, { method: 'POST' });
+        syncAssetInList({ id: a.id, page_clues: res.page_clues || '', risk_tags: res.risk_tags || a.risk_tags });
+        const secN = (res.secrets || []).length;
+        const apiN = (res.apis || []).length;
+        const subN = (res.subdomains || []).length;
+        const filesN = (res.scanned_files || []).length;
+        showToast(`JS 线索提取完成（分析 ${filesN} 个同源 JS）：敏感 ${secN} · 接口 ${apiN} · 子域 ${subN}`, secN > 0);
+      } catch (e) {
+        showToast('提取 JS 线索失败：' + e.message, true);
+      } finally {
+        jsCluesLoadingId.value = 0;
+      }
+    }
+
     const targetGroups = computed(() => {
       const s = new Set(['all']);
       for (const t of targets.value) if (t.group_name) s.add(t.group_name);
@@ -1044,19 +1075,79 @@ createApp({
       items.sort((x, y) => (y.priority - x.priority) || ((y.asset.edge_score || 0) - (x.asset.edge_score || 0)) || x.asset.host.localeCompare(y.asset.host));
       return items.slice(0, 200);
     });
+    const triageDisplayQueue = computed(() => {
+      const base = triageQueue.value;
+      if (!triageFoldSimilar.value) {
+        return base.map(item => ({ ...item, similarCount: 1, similarAssets: [item.asset] }));
+      }
+      const map = new Map();
+      const out = [];
+      for (const item of base) {
+        const a = item.asset;
+        const normTitle = cleanTitle(a.title).toLowerCase().replace(/\s+/g, ' ').slice(0, 60);
+        const sig = (a.dom_hash || normTitle)
+          ? `${a.target_id}|${normTitle}|${a.dom_hash || a.status_code}`
+          : `solo|${a.id}`;
+        if (map.has(sig)) {
+          const rep = map.get(sig);
+          rep.similarAssets.push(a);
+          rep.similarCount = rep.similarAssets.length;
+        } else {
+          const rep = { ...item, similarCount: 1, similarAssets: [a] };
+          map.set(sig, rep);
+          out.push(rep);
+        }
+      }
+      return out;
+    });
     const triageActive = computed(() => {
-      if (!triageQueue.value.length) return null;
-      const idx = Math.min(Math.max(0, triageSelectedIdx.value), triageQueue.value.length - 1);
-      return triageQueue.value[idx];
+      if (!triageDisplayQueue.value.length) return null;
+      const idx = Math.min(Math.max(0, triageSelectedIdx.value), triageDisplayQueue.value.length - 1);
+      return triageDisplayQueue.value[idx];
     });
     watch(triageActive, (item) => {
       triageNoteDraft.value = item ? (item.asset.notes || '') : '';
       triageComparePrev.value = false;
     });
     function triageStep(delta) {
-      if (!triageQueue.value.length) return;
-      const n = triageQueue.value.length;
+      if (!triageDisplayQueue.value.length) return;
+      const n = triageDisplayQueue.value.length;
       triageSelectedIdx.value = (triageSelectedIdx.value + delta + n) % n;
+    }
+    async function triageActCluster(action) {
+      const cur = triageActive.value;
+      if (!cur || triageWorking.value || !cur.similarAssets || cur.similarAssets.length < 2) return;
+      const ids = cur.similarAssets.map(x => x.id);
+      const label = action === 'ignore' ? '忽略' : (action === 'tested_safe' ? '无漏洞' : '待复测');
+      if (!confirm(`确认将这 ${ids.length} 个同质页面批量标记为「${label}」？`)) return;
+      triageWorking.value = true;
+      try {
+        const body = { ids };
+        if (action === 'ignore') body.ignored = true;
+        else body.test_status = action;
+        if (triageNoteDraft.value.trim()) body.notes = triageNoteDraft.value.trim();
+        await apiJSON('/api/assets/batch-update', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        });
+        for (const a of cur.similarAssets) {
+          syncAssetInList({
+            id: a.id,
+            ...(action === 'ignore' ? { ignored: true } : { test_status: action }),
+            ...(body.notes ? { notes: body.notes } : {}),
+            updated_by: operatorName.value || a.updated_by,
+          });
+        }
+        showToast(`已批量将 ${ids.length} 个同类资产标为「${label}」`);
+        if (triageSelectedIdx.value >= triageDisplayQueue.value.length && triageDisplayQueue.value.length > 0) {
+          triageSelectedIdx.value = triageDisplayQueue.value.length - 1;
+        }
+      } catch (e) {
+        showToast('批量操作失败：' + e.message, true);
+      } finally {
+        triageWorking.value = false;
+      }
     }
     async function triageAct(action) {
       const cur = triageActive.value;
@@ -1890,7 +1981,7 @@ createApp({
         const newV = ev.new_value ? dedupIPs(ev.new_value) : '';
         if (oldV || newV) return { kind: 'diff', oldVal: oldV || '空', newVal: newV || '空' };
       }
-      if (t === 'TITLE_CHANGE' || t === 'STATUS_CHANGE') {
+      if (t === 'TITLE_CHANGE' || t === 'STATUS_CHANGE' || t === 'DOM_CHANGE') {
         if (ev.old_value || ev.new_value) {
           return { kind: 'diff', oldVal: cleanTitle(ev.old_value) || '空', newVal: cleanTitle(ev.new_value) || '空' };
         }
@@ -3424,10 +3515,10 @@ ${recentEvs.length ? recentEvs.map(ev => `<tr><td class="mono">${esc(formatShort
       operatorName, editOperatorName, copySelectedURLs, exportSelectedURLsTxt,
       overviewGroupFilter, targetGroups, filteredOverviewTargets, applyExcludeTemplate, setIntervalPreset,
       batchTargetModalOpen, batchTargetText, batchTargetInterval, batchTargetExclude, batchTargetWorking, submitBatchTargets,
-      detailComparePrevShot, parsePageClues,
+      detailComparePrevShot, parsePageClues, clueBadgeClass, jsCluesLoadingId, extractJSClues,
       pivotModalOpen, pivotLoading, pivotField, pivotValue, pivotResults, pivotTargetNames, openPivot,
       findSameInWatchlist, saveAssetAsWatchlistRule,
-      triageQueue, triageSelectedIdx, triageActive, triageNoteDraft, triageComparePrev, triageWorking, triageStep, triageAct,
+      triageQueue, triageDisplayQueue, triageFoldSimilar, triageSelectedIdx, triageActive, triageNoteDraft, triageComparePrev, triageWorking, triageStep, triageAct, triageActCluster,
       webhookEventOptions, webhookTypeList,
       edgeMeta, riskTagOptions, serviceStateLabel, serviceStateBadge, serviceStateCount, tagLabel, displayTags,
       sourceRows, freeSourceRows, filteredSourceRows, filteredHealthRows, sourceSummaryStats, sourceStatusMeta, enabledPluginCountLabel, notifyChannelSummary,

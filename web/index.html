@@ -573,7 +573,13 @@
               <span class="w-4 h-4 rounded-full border border-white/15 bg-white/[0.04] text-[10px] text-zinc-400 flex items-center justify-center cursor-help shrink-0"
                 title="按「通杀新命中 → 变更待复测 → 高关注边缘/登录/非标端口 → 证书/接管风险」自动排序，支持快捷键极速清零">?</span>
             </div>
-            <div class="flex flex-wrap items-center gap-1.5 text-[11px] font-mono text-zinc-400">
+            <div class="flex flex-wrap items-center gap-2 text-[11px] font-mono text-zinc-400">
+              <label :class="triageFoldSimilar ? 'bg-indigo-500/15 border-indigo-500/35 text-indigo-200' : 'bg-black/40 border-white/[0.08] text-zinc-400'"
+                title="自动将同校相同标题与 DOM 骨架的重复页面折叠为 1 条，支持一键批量清零"
+                class="chk-pill cursor-pointer rounded-lg border transition select-none font-sans mr-1">
+                <input type="checkbox" v-model="triageFoldSimilar" class="cursor-pointer" />
+                <span>折叠同质页 ({{ triageDisplayQueue.length }})</span>
+              </label>
               <kbd class="px-1.5 py-0.5 rounded bg-white/[0.06] text-zinc-200">J/K</kbd> 上下
               <kbd class="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-200 ml-1">S</kbd> 无漏洞
               <kbd class="px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-200 ml-1">V</kbd> 有发现
@@ -587,12 +593,15 @@
           </div>
           <div v-else class="grid lg:grid-cols-[270px_1fr] xl:grid-cols-[290px_1fr] gap-3.5 items-start">
             <div class="panel rounded-xl overflow-hidden max-h-[75vh] overflow-y-auto divide-y divider">
-              <button v-for="(item, idx) in triageQueue" :key="item.asset.id" @click="triageSelectedIdx = idx"
+              <button v-for="(item, idx) in triageDisplayQueue" :key="item.asset.id" @click="triageSelectedIdx = idx"
                 :class="triageActive && triageActive.asset.id === item.asset.id ? 'bg-emerald-500/10 border-l-2 border-l-emerald-400' : 'hover:bg-white/[0.03] border-l-2 border-l-transparent'"
                 class="w-full text-left px-3 py-2.5 transition cursor-pointer space-y-1">
                 <div class="flex items-center justify-between gap-2">
                   <span class="font-mono text-xs text-emerald-300 truncate">{{ item.asset.host }}</span>
-                  <span :class="statusClass(item.asset.status_code)" class="px-1.5 py-0.5 rounded font-mono text-[11px] shrink-0">{{ item.asset.online ? (item.asset.status_code || 'TCP') : '离线' }}</span>
+                  <div class="flex items-center gap-1 shrink-0">
+                    <span v-if="item.similarCount > 1" class="px-1.5 py-0.5 rounded bg-indigo-500/20 text-indigo-200 border border-indigo-500/30 font-mono text-[10px]" :title="'已折叠 ' + item.similarCount + ' 个同质页面'">×{{ item.similarCount }}</span>
+                    <span :class="statusClass(item.asset.status_code)" class="px-1.5 py-0.5 rounded font-mono text-[11px]">{{ item.asset.online ? (item.asset.status_code || 'TCP') : '离线' }}</span>
+                  </div>
                 </div>
                 <div class="text-xs text-zinc-200 truncate">{{ cleanTitle(item.asset.title) || item.asset.banner || '-' }}</div>
                 <div class="flex flex-wrap items-center gap-1.5 text-[11px]">
@@ -617,6 +626,7 @@
                   </div>
                 </div>
                 <div class="flex items-center gap-2 shrink-0">
+                  <button v-if="triageActive.asset.scheme !== 'tcp'" @click="extractJSClues(triageActive.asset)" :disabled="jsCluesLoadingId === triageActive.asset.id" class="px-3 py-1.5 text-xs rounded-lg bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-200 border border-indigo-500/30 cursor-pointer disabled:opacity-50">{{ jsCluesLoadingId === triageActive.asset.id ? '分析JS…' : '提取JS线索' }}</button>
                   <a :href="(triageActive.asset.scheme || 'https') + '://' + triageActive.asset.host" target="_blank" rel="noopener" class="px-3 py-1.5 text-xs rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-200 border border-emerald-500/30">↗ 打开站点</a>
                   <button @click="openAssetDetail(triageActive.asset)" class="px-3 py-1.5 text-xs rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-zinc-200 border border-white/10 cursor-pointer">完整详情</button>
                 </div>
@@ -644,9 +654,17 @@
               </div>
 
               <div v-if="parsePageClues(triageActive.asset.page_clues).length" class="space-y-1.5">
-                <div class="text-xs text-zinc-400">页面静态线索（只读提取）</div>
+                <div class="text-xs text-zinc-400">页面 / JS 静态线索（只读提取 · {{ parsePageClues(triageActive.asset.page_clues).length }} 条）</div>
                 <div class="flex flex-wrap gap-1.5">
-                  <code v-for="c in parsePageClues(triageActive.asset.page_clues)" :key="c" class="px-2 py-0.5 rounded bg-black/40 border border-white/[0.08] text-[11px] text-zinc-300 font-mono">{{ c }}</code>
+                  <code v-for="c in parsePageClues(triageActive.asset.page_clues)" :key="c" :class="clueBadgeClass(c)" class="px-2 py-0.5 rounded border text-[11px] font-mono break-all">{{ c }}</code>
+                </div>
+              </div>
+
+              <div v-if="triageActive.similarCount > 1" class="rounded-lg bg-indigo-500/10 border border-indigo-500/25 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span class="text-indigo-200">已聚合 <strong>{{ triageActive.similarCount }}</strong> 个同质页面（相同标题与页面骨架）</span>
+                <div class="flex items-center gap-1.5">
+                  <button @click="triageActCluster('tested_safe')" :disabled="triageWorking" class="px-2.5 py-1 rounded bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-200 border border-emerald-500/35 cursor-pointer">✓ 同类全标无漏洞 ({{ triageActive.similarCount }})</button>
+                  <button @click="triageActCluster('ignore')" :disabled="triageWorking" class="px-2.5 py-1 rounded bg-white/[0.06] hover:bg-white/[0.12] text-zinc-200 border border-white/10 cursor-pointer">同类全忽略</button>
                 </div>
               </div>
 
@@ -2808,6 +2826,9 @@
           <button v-if="selectedAsset.scheme !== 'tcp'" @click="captureShot(selectedAsset)" :disabled="capturingAssetIds.includes(selectedAsset.id)" class="px-3 py-2 text-xs rounded-lg bg-sky-500/10 hover:bg-sky-500/[0.18] text-sky-200 border border-sky-500/25 cursor-pointer disabled:opacity-50 transition">
             {{ capturingAssetIds.includes(selectedAsset.id) ? '截图中…' : '截取视觉快照' }}
           </button>
+          <button v-if="selectedAsset.scheme !== 'tcp'" @click="extractJSClues(selectedAsset)" :disabled="jsCluesLoadingId === selectedAsset.id" title="只读拉取首页同源应用 JS，提取敏感泄露、API 路由、云桶与隐藏子域" class="px-3 py-2 text-xs rounded-lg bg-indigo-500/10 hover:bg-indigo-500/20 text-indigo-200 border border-indigo-500/25 cursor-pointer disabled:opacity-50 transition">
+            {{ jsCluesLoadingId === selectedAsset.id ? '分析 JS…' : '提取 JS 线索' }}
+          </button>
         </div>
 
         <!-- Manual Classification + Similar Ignore -->
@@ -2942,9 +2963,9 @@
             </div>
           </div>
           <div v-if="parsePageClues(selectedAsset.page_clues).length" class="py-2">
-            <div class="text-zinc-500 mb-1.5">页面静态线索（只读提取 · {{ parsePageClues(selectedAsset.page_clues).length }} 条）</div>
+            <div class="text-zinc-500 mb-1.5">页面 / JS 静态线索（只读提取 · {{ parsePageClues(selectedAsset.page_clues).length }} 条）</div>
             <div class="flex flex-wrap gap-1.5">
-              <code v-for="c in parsePageClues(selectedAsset.page_clues)" :key="c" class="px-1.5 py-0.5 rounded bg-black/40 border border-white/[0.08] text-[11px] text-zinc-300 font-mono break-all">{{ c }}</code>
+              <code v-for="c in parsePageClues(selectedAsset.page_clues)" :key="c" :class="clueBadgeClass(c)" class="px-1.5 py-0.5 rounded border text-[11px] font-mono break-all">{{ c }}</code>
             </div>
           </div>
           <div v-if="selectedAsset.cert_issuer" class="flex justify-between gap-4 py-2.5"><span class="text-zinc-500 shrink-0">TLS 颁发者</span><span class="text-zinc-200 text-right break-all min-w-0">{{ selectedAsset.cert_issuer }}</span></div>

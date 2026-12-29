@@ -347,10 +347,16 @@ func (c *Collector) ExtractRecursiveSubdomains(ctx context.Context, rootDomain s
 		}
 	}
 
-	// 1. TLS Certificate SAN expansion (self-hosted cert="xxx" effect)
+	// 1. Zero-packet expansion from already-captured TLS SANs, redirect Location headers, and inline PageClues.
 	for _, a := range assets {
 		if a.CertSANs != "" {
 			addMatch(a.CertSANs)
+		}
+		if a.Location != "" {
+			addMatch(a.Location)
+		}
+		if a.PageClues != "" {
+			addMatch(a.PageClues)
 		}
 	}
 

@@ -186,6 +186,7 @@ func (s *Store) migrate() error {
 			`effective_online INTEGER DEFAULT 0`,
 			`sources TEXT DEFAULT ''`,
 			`page_clues TEXT DEFAULT ''`,
+			`text_digest TEXT DEFAULT ''`,
 			`prev_screenshot TEXT DEFAULT ''`,
 			`updated_by TEXT DEFAULT ''`,
 		},

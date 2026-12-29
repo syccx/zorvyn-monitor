@@ -530,3 +530,54 @@ func (s *Server) handleEdgeMeta(w http.ResponseWriter, r *http.Request) {
 		"service_states":  sList,
 	})
 }
+
+func (s *Server) handleExtractAssetJSClues(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id <= 0 {
+		writeErr(w, 400, "invalid asset id")
+		return
+	}
+	asset, err := s.store.GetAssetByID(id)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			writeErr(w, 404, "asset not found")
+			return
+		}
+		writeErr(w, 500, err.Error())
+		return
+	}
+	rootDomain := ""
+	if tgt, err := s.store.GetTarget(asset.TargetID); err == nil && tgt != nil {
+		rootDomain = tgt.RootDomain
+	}
+	col := collector.New(4).ForConfig(s.store.GetPluginConfig())
+	res, err := col.ExtractDeepJSClues(r.Context(), *asset, rootDomain)
+	if err != nil {
+		writeErr(w, 502, err.Error())
+		return
+	}
+	riskTags := asset.RiskTags
+	if len(res.Secrets) > 0 {
+		riskTags = model.AddTag(riskTags, "secret_leak")
+	}
+	cluesToSave := res.MergedClues
+	if cluesToSave == "" {
+		cluesToSave = asset.PageClues
+	}
+	if err := s.store.UpdateAssetPageClues(asset.ID, cluesToSave, riskTags); err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]any{
+		"asset_id":      asset.ID,
+		"page_clues":    cluesToSave,
+		"risk_tags":     riskTags,
+		"secrets":       res.Secrets,
+		"apis":          res.APIs,
+		"buckets":       res.Buckets,
+		"source_maps":   res.SourceMaps,
+		"subdomains":    res.Subdomains,
+		"intranet_urls": res.IntranetURLs,
+		"scanned_files": res.ScannedFiles,
+	})
+}

@@ -95,6 +95,7 @@ type Asset struct {
 	Screenshot     string     `json:"screenshot"`
 	PrevScreenshot string     `json:"prev_screenshot"`
 	PageClues      string     `json:"page_clues"`
+	TextDigest     string     `json:"text_digest,omitempty"`
 	UpdatedBy      string     `json:"updated_by"`
 	AssetTier      string     `json:"asset_tier"`    // core | edge
 	EdgeCategory   string     `json:"edge_category"` // 边缘资产分类

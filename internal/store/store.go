@@ -85,12 +85,12 @@ func (s *Store) Close() error {
 	return err
 }
 
-const assetColumns = `id, target_id, host, ips, cname, txt_records, is_cdn, scheme, status_code, title, server, tech_stack, content_length, dom_hash, favicon_hash, cert_issuer, cert_sans, cert_issues, cert_not_after, online, starred, ignored, test_status, notes, dangling_cname, screenshot, COALESCE(prev_screenshot,''), COALESCE(page_clues,''), COALESCE(updated_by,''), first_seen_at, last_seen_at, miss_count, dormant, last_resolved_at, pending_title, pending_dom_hash, asset_tier, edge_category, edge_score, edge_reason, service_state, risk_tags, is_external_vpn, gateway_host, has_password, banner, manual_category, manual_tier, proxy_default, effective_online, sources`
+const assetColumns = `id, target_id, host, ips, cname, txt_records, is_cdn, scheme, status_code, title, server, tech_stack, content_length, dom_hash, favicon_hash, cert_issuer, cert_sans, cert_issues, cert_not_after, online, starred, ignored, test_status, notes, dangling_cname, screenshot, COALESCE(prev_screenshot,''), COALESCE(page_clues,''), COALESCE(text_digest,''), COALESCE(updated_by,''), first_seen_at, last_seen_at, miss_count, dormant, last_resolved_at, pending_title, pending_dom_hash, asset_tier, edge_category, edge_score, edge_reason, service_state, risk_tags, is_external_vpn, gateway_host, has_password, banner, manual_category, manual_tier, proxy_default, effective_online, sources`
 
 func scanAssetRow(scanner interface{ Scan(dest ...any) error }) (model.Asset, error) {
 	var a model.Asset
 	var isCDN, online, starred, ignored, dormant, isExternalVPN, hasPassword, proxyDefault, effectiveOnline int
-	err := scanner.Scan(&a.ID, &a.TargetID, &a.Host, &a.IPs, &a.CNAME, &a.TXTRecords, &isCDN, &a.Scheme, &a.StatusCode, &a.Title, &a.Server, &a.TechStack, &a.ContentLength, &a.DOMHash, &a.FaviconHash, &a.CertIssuer, &a.CertSANs, &a.CertIssues, &a.CertNotAfter, &online, &starred, &ignored, &a.TestStatus, &a.Notes, &a.DanglingCNAME, &a.Screenshot, &a.PrevScreenshot, &a.PageClues, &a.UpdatedBy, &a.FirstSeenAt, &a.LastSeenAt, &a.MissCount, &dormant, &a.LastResolvedAt, &a.PendingTitle, &a.PendingDOMHash, &a.AssetTier, &a.EdgeCategory, &a.EdgeScore, &a.EdgeReason, &a.ServiceState, &a.RiskTags, &isExternalVPN, &a.GatewayHost, &hasPassword, &a.Banner, &a.ManualCategory, &a.ManualTier, &proxyDefault, &effectiveOnline, &a.Sources)
+	err := scanner.Scan(&a.ID, &a.TargetID, &a.Host, &a.IPs, &a.CNAME, &a.TXTRecords, &isCDN, &a.Scheme, &a.StatusCode, &a.Title, &a.Server, &a.TechStack, &a.ContentLength, &a.DOMHash, &a.FaviconHash, &a.CertIssuer, &a.CertSANs, &a.CertIssues, &a.CertNotAfter, &online, &starred, &ignored, &a.TestStatus, &a.Notes, &a.DanglingCNAME, &a.Screenshot, &a.PrevScreenshot, &a.PageClues, &a.TextDigest, &a.UpdatedBy, &a.FirstSeenAt, &a.LastSeenAt, &a.MissCount, &dormant, &a.LastResolvedAt, &a.PendingTitle, &a.PendingDOMHash, &a.AssetTier, &a.EdgeCategory, &a.EdgeScore, &a.EdgeReason, &a.ServiceState, &a.RiskTags, &isExternalVPN, &a.GatewayHost, &hasPassword, &a.Banner, &a.ManualCategory, &a.ManualTier, &proxyDefault, &effectiveOnline, &a.Sources)
 	a.IsCDN = isCDN == 1
 	a.Online = online == 1
 	a.Starred = starred == 1
@@ -161,6 +161,18 @@ func (s *Store) ToggleAssetIgnore(id int64) (bool, error) {
 
 func (s *Store) UpdateAssetNotes(id int64, notes string) error {
 	res, err := s.wdb.Exec(`UPDATE assets SET notes = ? WHERE id = ?`, notes, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
+// UpdateAssetPageClues persists deep JS clues and optional updated risk tags on an asset.
+func (s *Store) UpdateAssetPageClues(id int64, pageClues, riskTags string) error {
+	res, err := s.wdb.Exec(`UPDATE assets SET page_clues = ?, risk_tags = ? WHERE id = ?`, pageClues, riskTags, id)
 	if err != nil {
 		return err
 	}
@@ -504,8 +516,8 @@ func (s *Store) UpsertAsset(a *model.Asset) error {
 		*a = l[0]
 	}
 	_, err := s.wdb.Exec(`
-		INSERT INTO assets (target_id, host, ips, cname, txt_records, is_cdn, scheme, status_code, title, server, tech_stack, content_length, dom_hash, favicon_hash, cert_issuer, cert_sans, cert_issues, cert_not_after, online, dangling_cname, first_seen_at, last_seen_at, asset_tier, edge_category, edge_score, edge_reason, service_state, risk_tags, is_external_vpn, gateway_host, has_password, banner, manual_category, manual_tier, proxy_default, effective_online, sources, page_clues)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO assets (target_id, host, ips, cname, txt_records, is_cdn, scheme, status_code, title, server, tech_stack, content_length, dom_hash, favicon_hash, cert_issuer, cert_sans, cert_issues, cert_not_after, online, dangling_cname, first_seen_at, last_seen_at, asset_tier, edge_category, edge_score, edge_reason, service_state, risk_tags, is_external_vpn, gateway_host, has_password, banner, manual_category, manual_tier, proxy_default, effective_online, sources, page_clues, text_digest)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(target_id, host) DO UPDATE SET
 			ips = CASE WHEN excluded.ips != '' THEN excluded.ips ELSE assets.ips END,
 			cname = excluded.cname,
@@ -541,7 +553,8 @@ func (s *Store) UpsertAsset(a *model.Asset) error {
 			manual_category = CASE WHEN excluded.manual_category != '' OR assets.manual_category = '' THEN excluded.manual_category ELSE assets.manual_category END,
 			manual_tier = CASE WHEN excluded.manual_tier != '' OR assets.manual_tier = '' THEN excluded.manual_tier ELSE assets.manual_tier END,
 			sources = CASE WHEN excluded.sources != '' THEN excluded.sources ELSE assets.sources END,
-			page_clues = CASE WHEN excluded.page_clues != '' THEN excluded.page_clues ELSE assets.page_clues END
+			page_clues = CASE WHEN excluded.page_clues != '' THEN excluded.page_clues ELSE assets.page_clues END,
+			text_digest = CASE WHEN excluded.text_digest != '' THEN excluded.text_digest ELSE assets.text_digest END
 	`, assetInsertArgs(a)...)
 	return err
 }
@@ -613,8 +626,8 @@ func (s *Store) SaveScanBatch(targetID int64, assets []model.Asset, events []mod
 	}
 
 	assetStmt, err := tx.Prepare(`
-		INSERT INTO assets (target_id, host, ips, cname, txt_records, is_cdn, scheme, status_code, title, server, tech_stack, content_length, dom_hash, favicon_hash, cert_issuer, cert_sans, cert_issues, cert_not_after, online, dangling_cname, first_seen_at, last_seen_at, asset_tier, edge_category, edge_score, edge_reason, service_state, risk_tags, is_external_vpn, gateway_host, has_password, banner, manual_category, manual_tier, proxy_default, effective_online, sources, page_clues, miss_count, dormant, last_resolved_at, pending_title, pending_dom_hash)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO assets (target_id, host, ips, cname, txt_records, is_cdn, scheme, status_code, title, server, tech_stack, content_length, dom_hash, favicon_hash, cert_issuer, cert_sans, cert_issues, cert_not_after, online, dangling_cname, first_seen_at, last_seen_at, asset_tier, edge_category, edge_score, edge_reason, service_state, risk_tags, is_external_vpn, gateway_host, has_password, banner, manual_category, manual_tier, proxy_default, effective_online, sources, page_clues, text_digest, miss_count, dormant, last_resolved_at, pending_title, pending_dom_hash)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(target_id, host) DO UPDATE SET
 			ips = CASE WHEN excluded.ips != '' THEN excluded.ips ELSE assets.ips END, cname = excluded.cname, txt_records = excluded.txt_records,
 			is_cdn = excluded.is_cdn, scheme = excluded.scheme, status_code = excluded.status_code,
@@ -637,7 +650,8 @@ func (s *Store) SaveScanBatch(targetID int64, assets []model.Asset, events []mod
 			pending_title = excluded.pending_title,
 			pending_dom_hash = excluded.pending_dom_hash,
 			sources = CASE WHEN excluded.sources != '' THEN excluded.sources ELSE assets.sources END,
-			page_clues = CASE WHEN excluded.page_clues != '' THEN excluded.page_clues ELSE assets.page_clues END
+			page_clues = CASE WHEN excluded.page_clues != '' THEN excluded.page_clues ELSE assets.page_clues END,
+			text_digest = CASE WHEN excluded.text_digest != '' THEN excluded.text_digest ELSE assets.text_digest END
 	`)
 	if err != nil {
 		return err
@@ -846,7 +860,7 @@ func assetInsertArgs(a *model.Asset) []any {
 		dbTimeOrNow(a.FirstSeenAt), dbTimeOrNow(a.LastSeenAt),
 		a.AssetTier, a.EdgeCategory, a.EdgeScore, a.EdgeReason,
 		a.ServiceState, a.RiskTags, boolToInt(a.IsExternalVPN), a.GatewayHost, boolToInt(a.HasPassword),
-		a.Banner, a.ManualCategory, a.ManualTier, boolToInt(a.ProxyDefault), boolToInt(a.EffectiveOnline), a.Sources, a.PageClues,
+		a.Banner, a.ManualCategory, a.ManualTier, boolToInt(a.ProxyDefault), boolToInt(a.EffectiveOnline), a.Sources, a.PageClues, a.TextDigest,
 	}
 }
 

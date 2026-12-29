@@ -36,10 +36,16 @@ func ExtractPageClues(body string) string {
 		seen[low] = struct{}{}
 		out = append(out, item)
 	}
+	for _, s := range ExtractSensitiveSecrets(body) {
+		add("secret: ", s)
+	}
 	for _, m := range reClueBucket.FindAllStringSubmatch(body, 20) {
 		if len(m) >= 2 {
 			add("bucket: ", m[1])
 		}
+	}
+	for _, iu := range ExtractIntranetURLs(body) {
+		add("intranet: ", iu)
 	}
 	for _, m := range reClueSourceMap.FindAllStringSubmatch(body, 10) {
 		if len(m) >= 2 {

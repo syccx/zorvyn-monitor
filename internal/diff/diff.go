@@ -410,14 +410,32 @@ func Compare(targetID int64, prevList []model.Asset, currList []model.Asset) []m
 		// error/WAF/redirect templates vary per edge node and carry no asset intelligence)
 		if prev.Online && curr.Online && prev.StatusCode >= 200 && prev.StatusCode < 300 && curr.StatusCode >= 200 && curr.StatusCode < 300 && prevDOM != "" && curr.DOMHash != "" && prevDOM != curr.DOMHash && prev.Title == curr.Title && !isNoisyTransition(&prev, curr) {
 			if pendingDOM == curr.DOMHash {
+				oldVal := prevDOM
+				newVal := curr.DOMHash
+				summary := fmt.Sprintf("页面结构变化: %s (DOM 指纹 %s -> %s)", curr.Host, prevDOM, curr.DOMHash)
+				if prev.TextDigest != "" && curr.TextDigest != "" && prev.TextDigest != curr.TextDigest {
+					added, removed := computeTextDigestDiff(prev.TextDigest, curr.TextDigest)
+					if len(added) > 0 || len(removed) > 0 {
+						oldVal = strings.Join(removed, " / ")
+						newVal = strings.Join(added, " / ")
+						var parts []string
+						if len(added) > 0 {
+							parts = append(parts, "新增: "+strings.Join(added, "、"))
+						}
+						if len(removed) > 0 {
+							parts = append(parts, "移除: "+strings.Join(removed, "、"))
+						}
+						summary = fmt.Sprintf("页面内容变化 (+%d/-%d): %s", len(added), len(removed), strings.Join(parts, "；"))
+					}
+				}
 				events = append(events, model.AssetEvent{
 					TargetID:  targetID,
 					Host:      curr.Host,
 					EventType: model.EventDOMChange,
 					Severity:  "info",
-					OldValue:  prevDOM,
-					NewValue:  curr.DOMHash,
-					Summary:   fmt.Sprintf("页面结构变化: %s (DOM 指纹 %s -> %s)", curr.Host, prevDOM, curr.DOMHash),
+					OldValue:  oldVal,
+					NewValue:  newVal,
+					Summary:   summary,
 					CreatedAt: now,
 				})
 				pendingDOM = ""
@@ -569,6 +587,36 @@ func ipOverlapRatio(a, b string) float64 {
 		return 0
 	}
 	return float64(inter) / float64(union)
+}
+
+// computeTextDigestDiff returns up to 3 added and 3 removed semantic lines between two digests.
+func computeTextDigestDiff(oldDigest, newDigest string) (added []string, removed []string) {
+	oldSet := map[string]struct{}{}
+	newSet := map[string]struct{}{}
+	var oldLines, newLines []string
+	for _, l := range strings.Split(oldDigest, "\n") {
+		if l = strings.TrimSpace(l); l != "" {
+			oldSet[l] = struct{}{}
+			oldLines = append(oldLines, l)
+		}
+	}
+	for _, l := range strings.Split(newDigest, "\n") {
+		if l = strings.TrimSpace(l); l != "" {
+			newSet[l] = struct{}{}
+			newLines = append(newLines, l)
+		}
+	}
+	for _, l := range newLines {
+		if _, ok := oldSet[l]; !ok && len(added) < 3 {
+			added = append(added, l)
+		}
+	}
+	for _, l := range oldLines {
+		if _, ok := newSet[l]; !ok && len(removed) < 3 {
+			removed = append(removed, l)
+		}
+	}
+	return added, removed
 }
 
 func emptyFallback(s, fb string) string {

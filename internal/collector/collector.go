@@ -600,6 +600,10 @@ func (c *Collector) fillHTTPAsset(ctx context.Context, a *model.Asset, resp *htt
 		}
 	}
 	a.PageClues = ExtractPageClues(bodyStr)
+	if strings.Contains(a.PageClues, "secret: ") {
+		a.RiskTags = model.AddTag(a.RiskTags, "secret_leak")
+	}
+	a.TextDigest = ExtractPageTextDigest(bodyStr)
 	populateTLS(a, resp, hostHeader)
 
 	// Favicon: extract from HTML <link rel=...icon> or inline data URI before /favicon.ico fallback.
@@ -1058,7 +1062,13 @@ func extractTitle(htmlBody string) string {
 }
 
 func computeDOMHash(html string) string {
-	matches := tagRe.FindAllStringSubmatch(html, 500)
+	// Strip volatile inline scripts, styles, HTML comments, and hidden CSRF/nonce inputs before
+	// hashing the structural skeleton (changedetection.io style) to suppress noisy DOM_CHANGE alerts.
+	cleaned := reStripComment.ReplaceAllString(html, "")
+	cleaned = reStripScript.ReplaceAllString(cleaned, "")
+	cleaned = reStripStyle.ReplaceAllString(cleaned, "")
+	cleaned = reStripHiddenInp.ReplaceAllString(cleaned, "")
+	matches := tagRe.FindAllStringSubmatch(cleaned, 500)
 	if len(matches) == 0 {
 		return ""
 	}

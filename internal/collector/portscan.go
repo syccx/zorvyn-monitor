@@ -13,6 +13,37 @@ import (
 	"zorvyn-monitor/internal/model"
 )
 
+// filterHoneypotPortPairs drops all open pairs belonging to any IP whose distinct open
+// non-standard port count reaches threshold (when totalScannedPorts >= 15).
+func filterHoneypotPortPairs(pairs []extraPortPair, totalScannedPorts, threshold int) ([]extraPortPair, map[string]bool) {
+	if totalScannedPorts < 15 || threshold <= 0 || len(pairs) == 0 {
+		return pairs, nil
+	}
+	byIP := make(map[string]map[string]struct{})
+	for _, p := range pairs {
+		if byIP[p.ip] == nil {
+			byIP[p.ip] = make(map[string]struct{})
+		}
+		byIP[p.ip][p.port] = struct{}{}
+	}
+	suspect := make(map[string]bool)
+	for ip, pset := range byIP {
+		if len(pset) >= threshold {
+			suspect[ip] = true
+		}
+	}
+	if len(suspect) == 0 {
+		return pairs, nil
+	}
+	kept := make([]extraPortPair, 0, len(pairs))
+	for _, p := range pairs {
+		if !suspect[p.ip] {
+			kept = append(kept, p)
+		}
+	}
+	return kept, suspect
+}
+
 // PortScanPorts returns non-standard web ports for the given scan level in deterministic order.
 func PortScanPorts(level string) []string {
 	// standard: 30 high-yield web/management ports (includes 9001, 9002, 81 and 10100-10107
@@ -207,6 +238,21 @@ feedLoop:
 			}()
 		}
 		rtwg.Wait()
+	}
+
+	// Honeypot / all-open firewall IP circuit breaker (nemo_go honeypot.go style):
+	// if a single IP answers TCP open on >= 12 distinct non-standard ports (when >= 15 ports scanned),
+	// treat it as a honeypot or all-open boundary device to avoid polluting the ledger with 30 fake ports.
+	openPairs, honeypotIPs := filterHoneypotPortPairs(openPairs, len(ports), 12)
+	if len(honeypotIPs) > 0 {
+		for i := range baseAssets {
+			for _, ip := range strings.Split(baseAssets[i].IPs, ",") {
+				if honeypotIPs[strings.TrimSpace(ip)] {
+					baseAssets[i].RiskTags = model.AddTag(baseAssets[i].RiskTags, "honeypot_suspect")
+					break
+				}
+			}
+		}
 	}
 
 	portRank := make(map[string]int, len(ports))
