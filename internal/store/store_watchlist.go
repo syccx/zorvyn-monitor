@@ -36,10 +36,10 @@ func builtinWatchlistRules() []model.WatchlistRule {
 			AlertOnMatch:      true,
 			Builtin:           true,
 			MatchMode:         "any",
-			TechKeywords:      "泛微,weaver,e-cology,e-bridge,emobile,ecology",
-			TitleKeywords:     "泛微,e-cology,weaver,e-mobile",
+			TechKeywords:      "泛微,e-cology,e-bridge,emobile,weaver-oa,weaver_oa",
+			TitleKeywords:     "泛微,e-cology,weaver-oa,e-mobile",
 			FaviconHashes:     "1578525679,-2078072320,1047991944",
-			ExcludeKeywords:   commonExcl,
+			ExcludeKeywords:   commonExcl + ",DreamWeaver,Microbial,Bioinformatics,Biology",
 			ProbePath:         "/wui/index.html\n/weaver/weaver.common.Ctrl",
 			ProbeStatusCodes:  "200",
 			ProbeBodyKeywords: "ecology,weaver,泛微,wui/common",
@@ -313,16 +313,17 @@ func (s *Store) seedBuiltinWatchlistRules() error {
 		}
 	}
 
-	// One-time V3 upgrade: refresh built-in rules (preserving custom rules) and purge legacy Yonyou 500 path-reflection false positives.
-	var v3Flag string
-	_ = s.wdb.QueryRow(`SELECT value FROM settings WHERE key = 'watchlist_builtin_v3'`).Scan(&v3Flag)
-	if v3Flag != "1" {
+	// One-time V4 upgrade: refresh built-in rules (preserving custom rules) to remove DreamWeaver/ecology FPs
+	// and purge legacy Yonyou 500 path-reflection false positives.
+	var v4Flag string
+	_ = s.wdb.QueryRow(`SELECT value FROM settings WHERE key = 'watchlist_builtin_v4'`).Scan(&v4Flag)
+	if v4Flag != "1" {
 		if _, err := s.ResetBuiltinWatchlistRules(); err != nil {
 			return err
 		}
 		_, _ = s.wdb.Exec(`DELETE FROM watchlist_hits WHERE evidence LIKE '%/uapjs/jsinvoke/%[500]%uapjs%'`)
 		_, _ = s.wdb.Exec(`DELETE FROM watchlist_probe_log WHERE rule_id IN (SELECT id FROM watchlist_rules WHERE builtin_key = 'yonyou_nc')`)
-		_, _ = s.wdb.Exec(`INSERT INTO settings (key, value) VALUES ('watchlist_builtin_v3', '1') ON CONFLICT(key) DO UPDATE SET value = '1'`)
+		_, _ = s.wdb.Exec(`INSERT INTO settings (key, value) VALUES ('watchlist_builtin_v4', '1') ON CONFLICT(key) DO UPDATE SET value = '1'`)
 	}
 	return nil
 }

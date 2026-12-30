@@ -531,6 +531,30 @@ func (s *Server) handleEdgeMeta(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) handleSafeAssetPreview(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id <= 0 {
+		writeErr(w, 400, "invalid asset id")
+		return
+	}
+	asset, err := s.store.GetAssetByID(id)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			writeErr(w, 404, "asset not found")
+			return
+		}
+		writeErr(w, 500, err.Error())
+		return
+	}
+	col := collector.New(4).ForConfig(s.store.GetPluginConfig())
+	res, err := col.FetchSafeStaticPreview(r.Context(), *asset)
+	if err != nil {
+		writeErr(w, 502, err.Error())
+		return
+	}
+	writeJSON(w, 200, res)
+}
+
 func (s *Server) handleExtractAssetJSClues(w http.ResponseWriter, r *http.Request) {
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil || id <= 0 {

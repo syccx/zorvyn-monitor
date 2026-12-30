@@ -181,6 +181,10 @@ createApp({
     const triageWorking = ref(false);
     const triageFoldSimilar = ref(true);
     const jsCluesLoadingId = ref(0);
+    const safePreviewAssetId = ref(0);
+    const safePreviewLoading = ref(false);
+    const safePreviewData = ref(null);
+    const safePreviewError = ref('');
     let wlPollTimer = null;
 
     const watchlistCategories = computed(() => {
@@ -722,6 +726,34 @@ createApp({
       return 'bg-black/40 border-white/[0.08] text-zinc-300';
     }
 
+    function closeSafePreview() {
+      safePreviewAssetId.value = 0;
+      safePreviewData.value = null;
+      safePreviewError.value = '';
+    }
+
+    async function loadSafePreview(a) {
+      if (!a || !a.id) return;
+      if (safePreviewAssetId.value === a.id && safePreviewData.value) {
+        closeSafePreview();
+        return;
+      }
+      safePreviewAssetId.value = a.id;
+      safePreviewLoading.value = true;
+      safePreviewError.value = '';
+      safePreviewData.value = null;
+      try {
+        const res = await apiJSON(`/api/assets/${a.id}/preview`);
+        if (safePreviewAssetId.value !== a.id) return;
+        safePreviewData.value = res;
+      } catch (e) {
+        if (safePreviewAssetId.value !== a.id) return;
+        safePreviewError.value = e.message || '拉取预览失败';
+      } finally {
+        safePreviewLoading.value = false;
+      }
+    }
+
     async function extractJSClues(a) {
       if (!a || !a.id || jsCluesLoadingId.value === a.id) return;
       jsCluesLoadingId.value = a.id;
@@ -1108,6 +1140,7 @@ createApp({
     watch(triageActive, (item) => {
       triageNoteDraft.value = item ? (item.asset.notes || '') : '';
       triageComparePrev.value = false;
+      if (!item || item.asset.id !== safePreviewAssetId.value) closeSafePreview();
     });
     function triageStep(delta) {
       if (!triageDisplayQueue.value.length) return;
@@ -3516,6 +3549,7 @@ ${recentEvs.length ? recentEvs.map(ev => `<tr><td class="mono">${esc(formatShort
       overviewGroupFilter, targetGroups, filteredOverviewTargets, applyExcludeTemplate, setIntervalPreset,
       batchTargetModalOpen, batchTargetText, batchTargetInterval, batchTargetExclude, batchTargetWorking, submitBatchTargets,
       detailComparePrevShot, parsePageClues, clueBadgeClass, jsCluesLoadingId, extractJSClues,
+      safePreviewAssetId, safePreviewLoading, safePreviewData, safePreviewError, loadSafePreview, closeSafePreview,
       pivotModalOpen, pivotLoading, pivotField, pivotValue, pivotResults, pivotTargetNames, openPivot,
       findSameInWatchlist, saveAssetAsWatchlistRule,
       triageQueue, triageDisplayQueue, triageFoldSimilar, triageSelectedIdx, triageActive, triageNoteDraft, triageComparePrev, triageWorking, triageStep, triageAct, triageActCluster,

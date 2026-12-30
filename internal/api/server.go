@@ -67,6 +67,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/assets/{id}/test-status", s.handleUpdateTestStatus)
 	mux.HandleFunc("PUT /api/assets/{id}/notes", s.handleUpdateNotes)
 	mux.HandleFunc("POST /api/assets/{id}/screenshot", s.handleCaptureScreenshot)
+	mux.HandleFunc("GET /api/assets/{id}/preview", s.handleSafeAssetPreview)
 	mux.HandleFunc("POST /api/assets/{id}/js-clues", s.handleExtractAssetJSClues)
 	mux.HandleFunc("GET /api/assets/{host}/events", s.handleAssetEvents)
 	mux.HandleFunc("GET /api/events", s.handleListEvents)

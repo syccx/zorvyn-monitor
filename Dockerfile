@@ -13,8 +13,10 @@ FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates \
       chromium \
+      fontconfig \
       fonts-noto-cjk \
       tzdata \
+    && fc-cache -fv \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --system zorvyn \
     && useradd --system --gid zorvyn --create-home --home-dir /app zorvyn

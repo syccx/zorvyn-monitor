@@ -626,10 +626,24 @@
                   </div>
                 </div>
                 <div class="flex items-center gap-2 shrink-0">
+                  <button v-if="triageActive.asset.scheme !== 'tcp'" @click="loadSafePreview(triageActive.asset)" :disabled="safePreviewLoading && safePreviewAssetId === triageActive.asset.id" title="后端只读拉取并剥离脚本后在沙箱 iframe 中秒开预览（防反制、绕过 X-Frame-Options）" class="px-3 py-1.5 text-xs rounded-lg bg-teal-500/15 hover:bg-teal-500/25 text-teal-200 border border-teal-500/30 cursor-pointer disabled:opacity-50">{{ safePreviewAssetId === triageActive.asset.id && safePreviewData ? '收起预览' : (safePreviewLoading && safePreviewAssetId === triageActive.asset.id ? '预览中…' : '安全预览') }}</button>
                   <button v-if="triageActive.asset.scheme !== 'tcp'" @click="extractJSClues(triageActive.asset)" :disabled="jsCluesLoadingId === triageActive.asset.id" class="px-3 py-1.5 text-xs rounded-lg bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-200 border border-indigo-500/30 cursor-pointer disabled:opacity-50">{{ jsCluesLoadingId === triageActive.asset.id ? '分析JS…' : '提取JS线索' }}</button>
                   <a :href="(triageActive.asset.scheme || 'https') + '://' + triageActive.asset.host" target="_blank" rel="noopener" class="px-3 py-1.5 text-xs rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-200 border border-emerald-500/30">↗ 打开站点</a>
                   <button @click="openAssetDetail(triageActive.asset)" class="px-3 py-1.5 text-xs rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-zinc-200 border border-white/10 cursor-pointer">完整详情</button>
                 </div>
+              </div>
+
+              <div v-if="safePreviewAssetId === triageActive.asset.id" class="space-y-1.5">
+                <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span class="text-teal-200 font-medium">安全静态预览（沙箱 iframe · 零脚本防反制）</span>
+                  <div class="flex items-center gap-2 text-[11px] text-zinc-400">
+                    <span v-if="safePreviewData">HTTP {{ safePreviewData.status_code }} · 已剥离 {{ safePreviewData.stripped_scripts }} 个脚本<span v-if="safePreviewData.x_frame_blocked" class="text-emerald-300"> · 已绕过 X-Frame-Options</span></span>
+                    <button @click="closeSafePreview" class="text-zinc-400 hover:text-white cursor-pointer">关闭</button>
+                  </div>
+                </div>
+                <div v-if="safePreviewLoading" class="h-[340px] rounded-xl border border-teal-500/25 bg-black/40 flex items-center justify-center text-xs text-teal-200">正在通过后端安全拉取并净化 HTML…</div>
+                <div v-else-if="safePreviewError" class="p-3 rounded-xl border border-rose-500/30 bg-rose-500/10 text-xs text-rose-200">{{ safePreviewError }}</div>
+                <iframe v-else-if="safePreviewData" sandbox="" referrerpolicy="no-referrer" :srcdoc="safePreviewData.html" class="w-full h-[380px] rounded-xl border border-teal-500/30 bg-white"></iframe>
               </div>
 
               <div v-if="triageActive.asset.screenshot" class="space-y-2">
@@ -1242,6 +1256,7 @@
               <div class="seg">
                 <button @click="edgeView = 'table'" :class="edgeView === 'table' ? 'bg-white/[0.1] text-white shadow-sm' : 'text-zinc-400 hover:text-zinc-200'" class="px-3 py-1.5 rounded-md cursor-pointer transition font-medium">表格视图</button>
                 <button @click="edgeView = 'card'" :class="edgeView === 'card' ? 'bg-white/[0.1] text-white shadow-sm' : 'text-zinc-400 hover:text-zinc-200'" class="px-3 py-1.5 rounded-md cursor-pointer transition font-medium">卡片视图</button>
+                <button @click="edgeView = 'gallery'" :class="edgeView === 'gallery' ? 'bg-white/[0.1] text-white shadow-sm' : 'text-zinc-400 hover:text-zinc-200'" class="px-3 py-1.5 rounded-md cursor-pointer transition font-medium">快照墙</button>
               </div>
               <input v-model="edgeSearch" @input="edgePage = 1" placeholder="搜索 Host / 标题 / 区分依据…" class="px-3 py-2 text-xs rounded-lg bg-black/40 border border-white/10 w-60 text-zinc-100 placeholder-zinc-500" />
               <select v-model="edgeTestFilter" @change="edgePage = 1" class="filter-select px-3 py-1.5 text-xs rounded-lg bg-black/40 border border-white/10 text-zinc-200 cursor-pointer">
@@ -1309,8 +1324,44 @@
             </div>
           </div>
 
+          <!-- Visual Screenshot Gallery Wall (gowitness / WebScreen style) -->
+          <div v-if="edgeView === 'gallery'" class="grid md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4 gap-3.5">
+            <div v-for="a in pagedEdgeAssets" :key="a.id" @click="openAssetDetail(a)"
+              class="panel panel-interactive rounded-xl overflow-hidden cursor-pointer flex flex-col">
+              <div class="relative aspect-[16/10] bg-black/60 border-b divider overflow-hidden group">
+                <img v-if="a.screenshot" :src="a.screenshot + '?t=' + shotBust" loading="lazy" class="w-full h-full object-cover object-top group-hover:scale-[1.02] transition-transform duration-200" />
+                <div v-else class="w-full h-full flex flex-col items-center justify-center gap-2 text-xs text-zinc-500 p-4 text-center">
+                  <span>暂无视觉快照</span>
+                  <button v-if="a.scheme !== 'tcp' && a.online" @click.stop="captureShot(a)" :disabled="capturingAssetIds.includes(a.id)" class="px-2.5 py-1 rounded-md bg-sky-500/15 hover:bg-sky-500/25 text-sky-200 border border-sky-500/30 cursor-pointer disabled:opacity-50">{{ capturingAssetIds.includes(a.id) ? '截图中…' : '立即截图' }}</button>
+                </div>
+                <div class="absolute top-2 left-2 flex items-center gap-1.5">
+                  <span v-if="a.scheme === 'tcp'" class="px-1.5 py-0.5 rounded bg-purple-600/80 text-white font-mono text-[11px]">TCP</span>
+                  <span v-else-if="a.online" :class="statusClass(a.status_code)" class="px-1.5 py-0.5 rounded font-mono text-[11px] backdrop-blur-sm">{{ a.status_code }}</span>
+                  <span v-else class="px-1.5 py-0.5 rounded bg-zinc-800/90 text-zinc-400 text-[11px]">离线</span>
+                  <span class="px-1.5 py-0.5 rounded bg-black/70 text-orange-300 font-mono text-[11px] border border-orange-500/30">{{ a.edge_score }}分</span>
+                </div>
+                <button v-if="a.screenshot" @click.stop="openLightbox(a.screenshot)" title="全屏放大" class="absolute top-2 right-2 opacity-0 group-hover:opacity-100 px-2 py-0.5 rounded bg-black/75 text-white text-[11px] border border-white/15 cursor-pointer transition">放大</button>
+              </div>
+              <div class="p-3 space-y-1.5 flex-1 flex flex-col justify-between">
+                <div class="min-w-0">
+                  <div class="font-mono text-xs text-emerald-400 font-medium truncate" :title="a.host">{{ a.host }}</div>
+                  <div class="text-xs text-zinc-200 truncate mt-0.5" :title="cleanTitle(a.title)">{{ cleanTitle(a.title) || a.banner || '无标题' }}</div>
+                </div>
+                <div class="flex items-center justify-between gap-2 pt-1.5 border-t divider text-[11px]" @click.stop>
+                  <span v-if="a.test_status" :class="testStatusMeta(a.test_status).cls" class="px-1.5 py-0.5 rounded-full border">{{ testStatusMeta(a.test_status).label }}</span>
+                  <span v-else class="text-zinc-500">{{ a.edge_category || '边缘资产' }}</span>
+                  <div class="flex items-center gap-1.5 shrink-0">
+                    <button v-if="a.test_status !== 'tested_safe'" @click="setTestStatus(a, 'tested_safe')" class="text-emerald-300/90 hover:text-emerald-200 cursor-pointer">无漏洞</button>
+                    <a v-if="a.scheme !== 'tcp'" :href="(a.scheme || 'https') + '://' + a.host" target="_blank" rel="noopener" class="text-zinc-400 hover:text-white">↗</a>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div v-if="pagedEdgeAssets.length === 0" class="col-span-full panel rounded-xl py-16 text-center text-sm text-zinc-400">当前筛选条件下暂无边缘资产</div>
+          </div>
+
           <!-- Card Gallery View -->
-          <div v-if="edgeView === 'card'" class="grid md:grid-cols-2 xl:grid-cols-3 gap-3.5">
+          <div v-else-if="edgeView === 'card'" class="grid md:grid-cols-2 xl:grid-cols-3 gap-3.5">
             <div v-for="(a, idx) in pagedEdgeAssets" :key="a.id" @click="openAssetDetail(a)"
               :class="isSelected(a.id) ? 'ring-1 ring-emerald-500/50' : ''"
               class="panel panel-interactive rounded-xl p-5 cursor-pointer flex flex-col justify-between gap-3.5 relative">
@@ -2826,6 +2877,9 @@
           <button v-if="selectedAsset.scheme !== 'tcp'" @click="captureShot(selectedAsset)" :disabled="capturingAssetIds.includes(selectedAsset.id)" class="px-3 py-2 text-xs rounded-lg bg-sky-500/10 hover:bg-sky-500/[0.18] text-sky-200 border border-sky-500/25 cursor-pointer disabled:opacity-50 transition">
             {{ capturingAssetIds.includes(selectedAsset.id) ? '截图中…' : '截取视觉快照' }}
           </button>
+          <button v-if="selectedAsset.scheme !== 'tcp'" @click="loadSafePreview(selectedAsset)" :disabled="safePreviewLoading && safePreviewAssetId === selectedAsset.id" title="后端只读拉取并剥离脚本后在沙箱 iframe 中秒开预览（防反制、绕过 X-Frame-Options）" class="px-3 py-2 text-xs rounded-lg bg-teal-500/10 hover:bg-teal-500/20 text-teal-200 border border-teal-500/25 cursor-pointer disabled:opacity-50 transition">
+            {{ safePreviewAssetId === selectedAsset.id && safePreviewData ? '收起静态预览' : (safePreviewLoading && safePreviewAssetId === selectedAsset.id ? '预览中…' : '安全静态预览') }}
+          </button>
           <button v-if="selectedAsset.scheme !== 'tcp'" @click="extractJSClues(selectedAsset)" :disabled="jsCluesLoadingId === selectedAsset.id" title="只读拉取首页同源应用 JS，提取敏感泄露、API 路由、云桶与隐藏子域" class="px-3 py-2 text-xs rounded-lg bg-indigo-500/10 hover:bg-indigo-500/20 text-indigo-200 border border-indigo-500/25 cursor-pointer disabled:opacity-50 transition">
             {{ jsCluesLoadingId === selectedAsset.id ? '分析 JS…' : '提取 JS 线索' }}
           </button>
@@ -2872,6 +2926,19 @@
         <div class="mb-4 flex gap-2">
           <input v-model="selectedAsset.notes" placeholder="添加备注 / 排查结论 / 归属部门…" class="flex-1 px-3 py-2 text-xs rounded-lg bg-ink-900 border border-white/[0.1] text-zinc-100 placeholder-zinc-500" />
           <button @click="saveNotes(selectedAsset)" class="px-3 py-2 text-xs font-semibold rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-200 border border-emerald-500/25 cursor-pointer transition">保存备注</button>
+        </div>
+
+        <div v-if="safePreviewAssetId === selectedAsset.id" class="mb-4 space-y-1.5">
+          <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span class="text-teal-200 font-medium">安全静态预览（沙箱 iframe · 零脚本防反制）</span>
+            <div class="flex items-center gap-2 text-[11px] text-zinc-400">
+              <span v-if="safePreviewData">HTTP {{ safePreviewData.status_code }} · 剥离 {{ safePreviewData.stripped_scripts }} 脚本<span v-if="safePreviewData.x_frame_blocked" class="text-emerald-300"> · 绕过 X-Frame</span></span>
+              <button @click="closeSafePreview" class="text-zinc-400 hover:text-white cursor-pointer">关闭</button>
+            </div>
+          </div>
+          <div v-if="safePreviewLoading" class="h-[320px] rounded-xl border border-teal-500/25 bg-black/40 flex items-center justify-center text-xs text-teal-200">正在通过后端安全拉取并净化 HTML…</div>
+          <div v-else-if="safePreviewError" class="p-3 rounded-xl border border-rose-500/30 bg-rose-500/10 text-xs text-rose-200">{{ safePreviewError }}</div>
+          <iframe v-else-if="safePreviewData" sandbox="" referrerpolicy="no-referrer" :srcdoc="safePreviewData.html" class="w-full h-[360px] rounded-xl border border-teal-500/30 bg-white"></iframe>
         </div>
 
         <div v-if="selectedAsset.screenshot" class="mb-4">
