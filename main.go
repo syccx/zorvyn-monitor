@@ -187,6 +187,7 @@ func main() {
 		_ = httpSrv.Shutdown(shCtx)
 		shCancel()
 		sched.Shutdown(20 * time.Second)
+		collector.CloseScreenshotPool()
 		close(shutdownDone)
 	}()
 

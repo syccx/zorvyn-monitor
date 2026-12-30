@@ -4,7 +4,9 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"image"
 	"image/jpeg"
 	"image/png"
 	"net"
@@ -16,8 +18,9 @@ import (
 	"time"
 )
 
-// Global semaphore limits concurrent headless browsers to avoid resource exhaustion.
-var screenshotSem = make(chan struct{}, 3)
+// Global semaphore limits concurrent screenshot tabs/browsers to avoid resource exhaustion.
+// With the persistent CDP pool, 5 isolated incognito tabs consume less RAM than 3 separate processes.
+var screenshotSem = make(chan struct{}, 5)
 
 // ValidateScreenshotTarget rejects non-http(s) URLs and hosts resolving to loopback,
 // link-local (cloud metadata 169.254.169.254), or unspecified addresses. Private LAN
@@ -65,8 +68,9 @@ func screenshotFileName(host string) string {
 	return screenshotBaseName(host) + ".png"
 }
 
-// CaptureScreenshot uses locally installed Edge or Chrome in an isolated headless profile to capture
-// a PNG snapshot, checks for blank renders, and transcodes it to JPEG (quality 80) to save disk space.
+// CaptureScreenshot uses a persistent headless Edge/Chrome CDP pool with isolated incognito
+// contexts, event-driven networkIdle waiting, tracker/media blocking, and direct JPEG capture.
+// If CDP initialization fails on a host, it transparently falls back to per-shot CLI mode.
 func CaptureScreenshot(ctx context.Context, targetURL string, outDir string, host string) (string, error) {
 	if err := ValidateScreenshotTarget(ctx, targetURL); err != nil {
 		return "", err
@@ -86,18 +90,61 @@ func CaptureScreenshot(ctx context.Context, targetURL string, outDir string, hos
 	}
 	// Rotate existing snapshot to *_prev.jpg before replacing so UI can show before/after diff.
 	baseName := screenshotBaseName(host)
-	tmpPNGName := baseName + ".tmp.png"
 	jpgName := baseName + ".jpg"
 	legacyPNGPath, _ := filepath.Abs(filepath.Join(outDir, baseName+".png"))
-	absTmpPNG, err := filepath.Abs(filepath.Join(outDir, tmpPNGName))
-	if err != nil {
-		return "", err
-	}
 	absJPG, err := filepath.Abs(filepath.Join(outDir, jpgName))
 	if err != nil {
 		return "", err
 	}
 	absPrevJPG, _ := filepath.Abs(filepath.Join(outDir, baseName+"_prev.jpg"))
+
+	parsedURL, err := url.Parse(strings.TrimSpace(targetURL))
+	if err != nil {
+		return "", fmt.Errorf("截图目标 URL 无效")
+	}
+	normalizedURL := parsedURL.String()
+
+	runCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
+	defer cancel()
+
+	// Fast path: persistent headless Chromium over CDP (direct JPEG, isolated incognito tab).
+	jpgBytes, cdpErr := captureViaCDP(runCtx, browser, normalizedURL)
+	if cdpErr == nil && len(jpgBytes) > 0 {
+		if err := saveScreenshotJPEG(absJPG, absPrevJPG, legacyPNGPath, jpgBytes); err != nil {
+			return "", err
+		}
+		return "/screenshots/" + jpgName, nil
+	}
+	var fb errCDPFallback
+	if cdpErr != nil && !errors.As(cdpErr, &fb) {
+		return "", cdpErr
+	}
+
+	// Fallback path: one-shot CLI headless capture (single-decode PNG -> JPEG).
+	return captureViaCLI(ctx, browser, normalizedURL, outDir, baseName, jpgName, absJPG, absPrevJPG, legacyPNGPath)
+}
+
+func saveScreenshotJPEG(absJPG, absPrevJPG, legacyPNGPath string, jpgBytes []byte) error {
+	if absPrevJPG != "" {
+		if st, err := os.Stat(absJPG); err == nil && st.Size() > 0 {
+			_ = os.Rename(absJPG, absPrevJPG)
+		}
+	}
+	if err := os.WriteFile(absJPG, jpgBytes, 0o644); err != nil {
+		return fmt.Errorf("保存 JPEG 快照失败: %w", err)
+	}
+	if legacyPNGPath != "" {
+		_ = os.Remove(legacyPNGPath)
+	}
+	return nil
+}
+
+func captureViaCLI(ctx context.Context, browser, normalizedURL, outDir, baseName, jpgName, absJPG, absPrevJPG, legacyPNGPath string) (string, error) {
+	tmpPNGName := baseName + ".tmp.png"
+	absTmpPNG, err := filepath.Abs(filepath.Join(outDir, tmpPNGName))
+	if err != nil {
+		return "", err
+	}
 	_ = os.Remove(absTmpPNG)
 	defer os.Remove(absTmpPNG)
 
@@ -107,12 +154,6 @@ func CaptureScreenshot(ctx context.Context, targetURL string, outDir string, hos
 		return "", err
 	}
 	defer os.RemoveAll(tmpProfile)
-
-	parsedURL, err := url.Parse(strings.TrimSpace(targetURL))
-	if err != nil {
-		return "", fmt.Errorf("截图目标 URL 无效")
-	}
-	normalizedURL := parsedURL.String()
 
 	runCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
@@ -126,8 +167,8 @@ func CaptureScreenshot(ctx context.Context, targetURL string, outDir string, hos
 		"--hide-scrollbars",
 		"--disable-blink-features=AutomationControlled",
 		"--run-all-compositor-stages-before-draw",
-		"--virtual-time-budget=8000",
-		"--user-agent=Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+		"--virtual-time-budget=6000",
+		"--user-agent=" + cdpUserAgent,
 		"--user-data-dir=" + tmpProfile,
 		"--window-size=1440,900",
 		"--screenshot=" + absTmpPNG,
@@ -144,10 +185,7 @@ func CaptureScreenshot(ctx context.Context, targetURL string, outDir string, hos
 	if st, err := os.Stat(absTmpPNG); err != nil || st.Size() == 0 {
 		return "", fmt.Errorf("未生成有效截图文件，目标可能拦截了无头访问")
 	}
-	if isBlankPNG(absTmpPNG) {
-		return "", fmt.Errorf("目标页面渲染为空白（可能是前端异步鉴权重定向或无头拦截）")
-	}
-	// Transcode PNG -> JPEG (quality 80) to shrink disk usage by ~85%.
+	// Single-pass PNG decode for both blank check and JPEG transcoding.
 	inF, err := os.Open(absTmpPNG)
 	if err != nil {
 		return "", fmt.Errorf("读取临时截图失败: %w", err)
@@ -156,6 +194,9 @@ func CaptureScreenshot(ctx context.Context, targetURL string, outDir string, hos
 	inF.Close()
 	if decErr != nil {
 		return "", fmt.Errorf("解码临时截图失败: %w", decErr)
+	}
+	if isBlankImage(img) {
+		return "", fmt.Errorf("目标页面渲染为空白（可能是前端异步鉴权重定向或无头拦截）")
 	}
 	if absPrevJPG != "" {
 		if st, err := os.Stat(absJPG); err == nil && st.Size() > 0 {
@@ -190,8 +231,7 @@ func PrevScreenshotPath(outDir, host string) string {
 	return ""
 }
 
-// isBlankPNG builds a quantized color histogram across a fine pixel grid to detect solid-color
-// (e.g. pure white/black) blank captures without missing small logos or text.
+// isBlankPNG checks whether a PNG file on disk is solid-color / near-blank.
 func isBlankPNG(path string) bool {
 	f, err := os.Open(path)
 	if err != nil {
@@ -201,6 +241,15 @@ func isBlankPNG(path string) bool {
 	img, err := png.Decode(f)
 	if err != nil {
 		return false
+	}
+	return isBlankImage(img)
+}
+
+// isBlankImage builds a quantized color histogram across a fine pixel grid to detect solid-color
+// (e.g. pure white/black) blank captures without missing small logos or text.
+func isBlankImage(img image.Image) bool {
+	if img == nil {
+		return true
 	}
 	b := img.Bounds()
 	w, h := b.Dx(), b.Dy()

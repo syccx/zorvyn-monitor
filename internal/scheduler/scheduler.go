@@ -964,7 +964,18 @@ func (s *Scheduler) runTargetReserved(parentCtx context.Context, targetID int64)
 	return nil
 }
 
-// autoCaptureSnapshots asynchronously captures screenshots for starred, changed, or high-score edge online assets (capped at 25 per scan).
+// screenshotTemplateKey builds a visual-equivalence key so identical pages
+// (e.g. 20 subdomains landing on the same CAS SSO or default Nginx page) only need one capture.
+func screenshotTemplateKey(a *model.Asset) string {
+	dom := strings.TrimSpace(a.DOMHash)
+	if dom == "" {
+		return ""
+	}
+	return fmt.Sprintf("%s|%d|%s", dom, a.StatusCode, strings.TrimSpace(a.Title))
+}
+
+// autoCaptureSnapshots asynchronously captures screenshots for starred, changed, or high-score edge online assets (capped at 25 per scan),
+// deduplicating identical page templates (DOMHash+StatusCode+Title) to avoid redundant captures.
 func (s *Scheduler) autoCaptureSnapshots(ctx context.Context, targetID int64, events []model.AssetEvent, firstScan bool) {
 	assets, err := s.store.GetAssetsByTarget(targetID)
 	if err != nil || len(assets) == 0 {
@@ -977,7 +988,30 @@ func (s *Scheduler) autoCaptureSnapshots(ctx context.Context, targetID int64, ev
 		}
 	}
 
-	var queue []model.Asset
+	// Index already-captured templates on disk for instant zero-cost reuse.
+	existingByTpl := make(map[string]string)
+	for i := range assets {
+		a := &assets[i]
+		if a.Screenshot == "" || !a.Online {
+			continue
+		}
+		if key := screenshotTemplateKey(a); key != "" {
+			if _, exists := existingByTpl[key]; !exists {
+				existingByTpl[key] = a.Screenshot
+			}
+		}
+	}
+
+	type captureJob struct {
+		rep       model.Asset
+		followers []model.Asset
+	}
+	var jobs []captureJob
+	jobByTpl := make(map[string]int)
+	reusedCount := 0
+	dedupCount := 0
+	queuedTotal := 0
+
 	for i := range assets {
 		a := &assets[i]
 		// Only capture real usable web services (skip WAF blocks, proxy defaults, WebVPN external mappings, banners)
@@ -986,23 +1020,49 @@ func (s *Scheduler) autoCaptureSnapshots(ctx context.Context, targetID int64, ev
 		}
 		needShot := a.Screenshot == "" && (firstScan || a.Starred || (a.AssetTier == "edge" && a.EdgeScore >= 40) || changedHosts[a.Host])
 		refreshShot := a.Screenshot != "" && changedHosts[a.Host] && (a.Starred || a.AssetTier == "edge")
-		if needShot || refreshShot {
-			queue = append(queue, *a)
-			if len(queue) >= 25 {
-				break
+		if !needShot && !refreshShot {
+			continue
+		}
+
+		tplKey := screenshotTemplateKey(a)
+		// Starred or freshly changed assets always get their own fresh capture;
+		// unstarred identical-template assets reuse existing or representative snapshots.
+		if tplKey != "" && !a.Starred && !changedHosts[a.Host] {
+			if cachedShot, ok := existingByTpl[tplKey]; ok {
+				_ = s.store.UpdateAssetScreenshotByHostWithPrev(targetID, a.Host, cachedShot, "")
+				reusedCount++
+				continue
+			}
+			if idx, ok := jobByTpl[tplKey]; ok {
+				jobs[idx].followers = append(jobs[idx].followers, *a)
+				dedupCount++
+				continue
 			}
 		}
+
+		if queuedTotal >= 25 {
+			break
+		}
+		idx := len(jobs)
+		jobs = append(jobs, captureJob{rep: *a})
+		queuedTotal++
+		if tplKey != "" && !a.Starred {
+			jobByTpl[tplKey] = idx
+		}
 	}
-	if len(queue) == 0 {
+	if len(jobs) == 0 {
+		if reusedCount > 0 {
+			log.Printf("[screenshot] target %d reused %d cached template snapshots (0 browser captures needed)", targetID, reusedCount)
+		}
 		return
 	}
 
-	log.Printf("[screenshot] auto capturing %d priority assets for target %d...", len(queue), targetID)
-	sem := make(chan struct{}, 2)
+	log.Printf("[screenshot] auto capturing %d representative assets (reused %d cached, deduped %d duplicates) for target %d...", len(jobs), reusedCount, dedupCount, targetID)
+	sem := make(chan struct{}, 4)
 	var wg sync.WaitGroup
-	for _, item := range queue {
+	for _, job := range jobs {
 		wg.Add(1)
-		go func(a model.Asset) {
+		go func(j captureJob) {
 			defer wg.Done()
 			select {
 			case sem <- struct{}{}:
@@ -1011,6 +1071,7 @@ func (s *Scheduler) autoCaptureSnapshots(ctx context.Context, targetID int64, ev
 			}
 			defer func() { <-sem }()
 
+			a := j.rep
 			scheme := a.Scheme
 			if scheme == "" {
 				scheme = "https"
@@ -1020,8 +1081,11 @@ func (s *Scheduler) autoCaptureSnapshots(ctx context.Context, targetID int64, ev
 			if shotPath, err := collector.CaptureScreenshot(shotCtx, scheme+"://"+a.Host, "screenshots", a.Host); err == nil {
 				prevPath := collector.PrevScreenshotPath("screenshots", a.Host)
 				_ = s.store.UpdateAssetScreenshotByHostWithPrev(targetID, a.Host, shotPath, prevPath)
+				for _, f := range j.followers {
+					_ = s.store.UpdateAssetScreenshotByHostWithPrev(targetID, f.Host, shotPath, "")
+				}
 			}
-		}(item)
+		}(job)
 	}
 	wg.Wait()
 	log.Printf("[screenshot] auto capture done for target %d", targetID)
