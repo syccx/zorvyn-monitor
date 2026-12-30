@@ -34,11 +34,15 @@ func NewServer(st *store.Store, sched *scheduler.Scheduler, webFS fs.FS) *Server
 	}
 }
 
+// AppVersion uses CalVer MMDD naming (e.g. "1230", inspired by DeepSeek-1214).
+// Can be overridden at build time via: -ldflags "-X zorvyn-monitor/internal/api.AppVersion=MMDD"
+var AppVersion = "1230"
+
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, 200, map[string]string{"status": "ok"})
+		writeJSON(w, 200, map[string]string{"status": "ok", "version": AppVersion})
 	})
 	mux.HandleFunc("GET /api/stats", s.handleStats)
 	mux.HandleFunc("GET /api/targets", s.handleListTargets)

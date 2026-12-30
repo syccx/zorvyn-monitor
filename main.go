@@ -206,7 +206,7 @@ func main() {
 	if displayHost == "" || displayHost == "0.0.0.0" || displayHost == "::" {
 		displayHost = "127.0.0.1"
 	}
-	log.Printf("Zorvyn 监控助手已启动: http://%s (DB: %s)", net.JoinHostPort(displayHost, displayPort), *dbPath)
+	log.Printf("Zorvyn 监控助手 %s 已启动: http://%s (DB: %s)", api.AppVersion, net.JoinHostPort(displayHost, displayPort), *dbPath)
 	if err := httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		log.Printf("server error: %v", err)
 	}
