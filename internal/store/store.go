@@ -402,6 +402,26 @@ func (s *Store) GlobalSearchAssets(q string, limit int) ([]model.Asset, error) {
 	if q == "" {
 		return []model.Asset{}, nil
 	}
+
+	if whereSQL, whereArgs, ok := buildStructuredAssetSearch(q); ok {
+		querySQL := `SELECT ` + assetColumns + ` FROM assets a WHERE ` + whereSQL + ` ORDER BY a.online DESC, a.starred DESC, a.edge_score DESC, a.host ASC LIMIT ?`
+		whereArgs = append(whereArgs, limit)
+		rows, err := s.db.Query(querySQL, whereArgs...)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		var list []model.Asset
+		for rows.Next() {
+			a, scanErr := scanAssetRow(rows)
+			if scanErr != nil {
+				return nil, scanErr
+			}
+			list = append(list, a)
+		}
+		return list, rows.Err()
+	}
+
 	prefixLike := escapeLike(q) + "%"
 
 	if s.hasFTS5 && len([]rune(q)) >= 3 {
