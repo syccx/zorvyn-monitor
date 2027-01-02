@@ -58,6 +58,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/ai/test", s.handleTestAI)
 	mux.HandleFunc("POST /api/fofa/test", s.handleTestFofa)
 	mux.HandleFunc("GET /api/assets", s.handleListAssets)
+	mux.HandleFunc("GET /api/assets/graph", s.handleAssetGraph)
 	mux.HandleFunc("GET /api/assets/intranet-exposed", s.handleIntranetExposed)
 	mux.HandleFunc("POST /api/assets/batch-ignore", s.handleBatchIgnore)
 	mux.HandleFunc("POST /api/assets/batch-update", s.handleBatchUpdateAssets)

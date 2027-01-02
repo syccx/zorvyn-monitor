@@ -138,6 +138,17 @@ createApp({
     const briefingLoading = ref(false);
     const briefingData = ref(null);
     const briefingError = ref('');
+    const graphModalOpen = ref(false);
+    const graphLoading = ref(false);
+    const graphError = ref('');
+    const graphData = ref(null);
+    const graphViewMode = ref('force');
+    const graphDepth = ref(2);
+    const graphEdgeOnly = ref(false);
+    const graphSelectedNode = ref(null);
+    const graphRootParams = ref({ targetId: 0, assetId: 0 });
+    const graphCanvasEl = ref(null);
+    let graphChart = null;
     const batchNotesModalOpen = ref(false);
     const batchNotesDraft = ref('');
     const batchNotesMode = ref('replace');
@@ -3527,6 +3538,169 @@ ${recentEvs.length ? recentEvs.map(ev => `<tr><td class="mono">${esc(formatShort
       setTimeout(() => { urlSyncReady = true; syncUrlQuery(); }, 300);
     });
 
+    async function openAssetGraph(opts = {}) {
+      graphRootParams.value = { targetId: opts.targetId || 0, assetId: opts.assetId || 0 };
+      graphSelectedNode.value = null;
+      graphModalOpen.value = true;
+      await loadAssetGraph();
+    }
+
+    async function loadAssetGraph() {
+      graphLoading.value = true;
+      graphError.value = '';
+      try {
+        const params = new URLSearchParams();
+        if (graphRootParams.value.assetId) params.set('asset_id', String(graphRootParams.value.assetId));
+        else if (graphRootParams.value.targetId) params.set('target_id', String(graphRootParams.value.targetId));
+        params.set('depth', String(graphDepth.value || 2));
+        if (graphEdgeOnly.value && !graphRootParams.value.assetId) params.set('edge_only', '1');
+        const data = await apiJSON('/api/assets/graph?' + params.toString());
+        graphData.value = data;
+        await nextTick();
+        renderAssetGraph();
+      } catch (e) {
+        graphError.value = e.message || '图谱加载失败';
+      } finally {
+        graphLoading.value = false;
+      }
+    }
+
+    function setGraphViewMode(mode) {
+      if (graphViewMode.value === mode) return;
+      graphViewMode.value = mode;
+      nextTick(() => renderAssetGraph());
+    }
+
+    function renderAssetGraph() {
+      const el = graphCanvasEl.value;
+      const data = graphData.value;
+      if (!el || !data || !window.echarts) return;
+      if (graphChart) {
+        graphChart.dispose();
+        graphChart = null;
+      }
+      graphChart = window.echarts.init(el);
+      const colorMap = {
+        target: '#22d3ee',
+        edge: '#f59e0b',
+        web: '#34d399',
+        ip: '#fb923c',
+        watchlist: '#f43f5e',
+      };
+      const categories = [
+        { name: 'target', itemStyle: { color: colorMap.target } },
+        { name: 'edge', itemStyle: { color: colorMap.edge } },
+        { name: 'web', itemStyle: { color: colorMap.web } },
+        { name: 'ip', itemStyle: { color: colorMap.ip } },
+        { name: 'watchlist', itemStyle: { color: colorMap.watchlist } },
+      ];
+      if (graphViewMode.value === 'tree') {
+        const decorateTree = (node) => ({
+          ...node,
+          itemStyle: { color: colorMap[node.category] || '#94a3b8', borderColor: '#0b0d12', borderWidth: 1.5 },
+          children: Array.isArray(node.children) ? node.children.map(decorateTree) : undefined,
+        });
+        graphChart.setOption({
+          backgroundColor: '#0B0D12',
+          tooltip: {
+            trigger: 'item',
+            backgroundColor: '#11151D',
+            borderColor: 'rgba(255,255,255,0.12)',
+            textStyle: { color: '#e4e4e7', fontSize: 12 },
+            formatter: (p) => `<b>${p.data.name || ''}</b>${p.data.value ? '<br/><span style="color:#a1a1aa">' + p.data.value + '</span>' : ''}`,
+          },
+          series: [{
+            type: 'tree',
+            data: [decorateTree(data.tree)],
+            top: '5%', left: '12%', bottom: '5%', right: '22%',
+            roam: true,
+            symbolSize: 10,
+            initialTreeDepth: 2,
+            expandAndCollapse: true,
+            lineStyle: { color: 'rgba(148,163,184,0.35)', width: 1.2 },
+            label: { position: 'left', verticalAlign: 'middle', align: 'right', color: '#e4e4e7', fontSize: 11 },
+            leaves: { label: { position: 'right', verticalAlign: 'middle', align: 'left', color: '#d4d4d8', fontSize: 11 } },
+          }],
+        });
+      } else {
+        const nodes = (data.nodes || []).map((n) => ({
+          ...n,
+          itemStyle: { color: colorMap[n.category] || '#94a3b8', borderColor: '#0b0d12', borderWidth: 1.5 },
+          label: {
+            show: n.category === 'target' || n.category === 'watchlist' || n.symbolSize >= 22,
+            color: '#e4e4e7',
+            fontSize: 11,
+            position: 'right',
+          },
+        }));
+        const links = (data.links || []).map((l) => ({
+          ...l,
+          lineStyle: l.relation === 'WATCHLIST_HIT'
+            ? { color: '#f43f5e', width: 1.8, type: 'dashed', curveness: 0.08 }
+            : { color: 'rgba(148,163,184,0.32)', width: 1.1, curveness: 0.06 },
+        }));
+        graphChart.setOption({
+          backgroundColor: '#0B0D12',
+          tooltip: {
+            trigger: 'item',
+            backgroundColor: '#11151D',
+            borderColor: 'rgba(255,255,255,0.12)',
+            textStyle: { color: '#e4e4e7', fontSize: 12 },
+            formatter: (p) => {
+              if (p.dataType === 'edge') return `<span style="color:#a1a1aa">${p.data.relation || ''}</span>`;
+              return `<b>${p.data.name || ''}</b>${p.data.value ? '<br/><span style="color:#a1a1aa">' + p.data.value + '</span>' : ''}`;
+            },
+          },
+          series: [{
+            type: 'graph',
+            layout: 'force',
+            roam: true,
+            draggable: true,
+            categories,
+            data: nodes,
+            links,
+            emphasis: { focus: 'adjacency', lineStyle: { width: 2.5 } },
+            force: { repulsion: 190, edgeLength: [55, 130], gravity: 0.08 },
+          }],
+        });
+      }
+      graphChart.on('click', (params) => {
+        if (params && params.data && params.dataType !== 'edge') {
+          graphSelectedNode.value = params.data;
+        }
+      });
+    }
+
+    function openGraphNodeDetail(node) {
+      if (!node || !node.asset_id) return;
+      const found = assets.value.find((a) => a.id === node.asset_id);
+      if (found) {
+        closeAssetGraph();
+        openAssetDetail(found);
+      } else if (node.name) {
+        closeAssetGraph();
+        openAssetByHost(node.name);
+      }
+    }
+
+    function exportGraphPNG() {
+      if (!graphChart) return;
+      const url = graphChart.getDataURL({ type: 'png', pixelRatio: 2, backgroundColor: '#0B0D12' });
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `zorvyn-graph-${Date.now()}.png`;
+      a.click();
+    }
+
+    function closeAssetGraph() {
+      graphModalOpen.value = false;
+      graphSelectedNode.value = null;
+      if (graphChart) {
+        graphChart.dispose();
+        graphChart = null;
+      }
+    }
+
     onBeforeUnmount(() => {
       window.removeEventListener('keydown', onGlobalKeydown);
       window.removeEventListener('beforeunload', onBeforeUnload);
@@ -3535,6 +3709,7 @@ ${recentEvs.length ? recentEvs.map(ev => `<tr><td class="mono">${esc(formatShort
       if (pollTimer) clearInterval(pollTimer);
       if (autoTimer) clearInterval(autoTimer);
       if (wlPollTimer) clearInterval(wlPollTimer);
+      if (graphChart) { graphChart.dispose(); graphChart = null; }
     });
 
     return {
@@ -3592,6 +3767,8 @@ ${recentEvs.length ? recentEvs.map(ev => `<tr><td class="mono">${esc(formatShort
       deleteWatchlistHit, exportWatchlistRulesJSON, importWatchlistRulesFile, resetBuiltinWatchlistRules, startWatchlistSuiteProbe,
       startWatchlistProbe, cancelWatchlistProbe, exportWatchlistCSV, wlSourceLabel, wlSourceBadge,
       briefingModalOpen, briefingLoading, briefingData, briefingError, openTargetBriefing, copyBriefing,
+      graphModalOpen, graphLoading, graphError, graphData, graphViewMode, graphDepth, graphEdgeOnly, graphSelectedNode, graphRootParams, graphCanvasEl,
+      openAssetGraph, loadAssetGraph, setGraphViewMode, openGraphNodeDetail, exportGraphPNG, closeAssetGraph,
       ipGroups, techGroups, groupSearch, groupPage, groupTotalPages, activeGroups, pagedGroups, groupExpandLimit,
       toggleGroupExpand, filterByGroup, openAssetByHost,
       edgeAssets, edgeCatFilter, edgeSearch, edgeTestFilter, edgeStateFilter, edgePage, edgeView, edgeOnlineOnly, edgeHideIgnored,

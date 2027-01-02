@@ -10,6 +10,7 @@
   <link rel="stylesheet" href="/fonts/fonts.css" />
   <script src="/vendor/tailwindcss.js"></script>
   <script src="/vendor/vue.global.prod.js"></script>
+  <script src="/vendor/echarts.min.js" defer></script>
   <script>
     tailwind.config = {
       darkMode: 'class',
@@ -478,6 +479,7 @@
                 <div class="flex flex-wrap items-center justify-end gap-1 min-w-0 ml-auto" @click.stop>
                   <span v-if="!t.enabled" class="px-1.5 py-1 text-xs rounded-md bg-zinc-800/70 text-zinc-400 whitespace-nowrap">已暂停</span>
                   <button @click="drillIntoTarget(t.id, 'edge')" class="px-1.5 py-1 text-xs rounded-md text-zinc-300 hover:text-white hover:bg-white/[0.07] transition cursor-pointer whitespace-nowrap">边缘</button>
+                  <button @click="openAssetGraph({ targetId: t.id })" title="打开以该目标为根的资产关联图谱与攻击链路树" class="px-1.5 py-1 text-xs rounded-md text-cyan-300/90 hover:text-cyan-200 hover:bg-cyan-500/10 transition cursor-pointer whitespace-nowrap">图谱</button>
                   <button @click="openTargetBriefing(t)" title="按需生成该目标近 7 天巡检简报（优先使用 AI，不可用时自动切换规则汇总）" class="px-1.5 py-1 text-xs rounded-md text-indigo-300/90 hover:text-indigo-200 hover:bg-indigo-500/10 transition cursor-pointer whitespace-nowrap">简报</button>
                   <button @click="resetBaseline(t.id)" title="清空历史变动并以当前状态重新建立基线（保留星标/备注/测试状态），随后立即扫描" class="px-1.5 py-1 text-xs rounded-md text-sky-300/85 hover:text-sky-200 hover:bg-sky-500/10 transition cursor-pointer whitespace-nowrap">基线</button>
                   <button @click="openEditModal(t)" class="px-1.5 py-1 text-xs rounded-md text-zinc-300 hover:text-white hover:bg-white/[0.07] transition cursor-pointer whitespace-nowrap">编辑</button>
@@ -1624,6 +1626,7 @@
                 <div class="flex flex-nowrap items-center gap-1.5 shrink-0" @click.stop>
                   <span v-if="!t.enabled" class="px-2 py-1 rounded bg-zinc-800 text-zinc-400 border border-white/10 whitespace-nowrap">已暂停</span>
                   <button @click="drillIntoTarget(t.id, 'edge')" class="px-2.5 py-1 rounded-md bg-white/[0.06] hover:bg-white/[0.12] text-zinc-200 border border-white/10 cursor-pointer whitespace-nowrap shrink-0">边缘</button>
+                  <button @click="openAssetGraph({ targetId: t.id })" title="以该学校为根查看资产关联图谱（共享 IP 枢纽 / 攻击链路树）" class="px-2.5 py-1 rounded-md bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-200 border border-cyan-500/30 cursor-pointer whitespace-nowrap shrink-0">图谱</button>
                   <button @click="openTargetBriefing(t)" title="按需生成该学校近 7 天巡检简报" class="px-2.5 py-1 rounded-md bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-200 border border-indigo-500/30 cursor-pointer whitespace-nowrap shrink-0">简报</button>
                   <button @click="openEditModal(t)" class="px-2.5 py-1 rounded-md bg-white/[0.06] hover:bg-white/[0.12] text-zinc-200 border border-white/10 cursor-pointer whitespace-nowrap shrink-0">编辑</button>
                   <button v-if="!t.scanning" @click="triggerScan(t.id)" class="px-2.5 py-1 rounded-md bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/35 cursor-pointer whitespace-nowrap shrink-0">巡检</button>
@@ -2892,6 +2895,9 @@
           <button v-if="selectedAsset.scheme !== 'tcp'" @click="loadSafePreview(selectedAsset)" :disabled="safePreviewLoading && safePreviewAssetId === selectedAsset.id" title="后端只读拉取并剥离脚本后在沙箱 iframe 中秒开预览（防反制、绕过 X-Frame-Options）" class="px-3 py-2 text-xs rounded-lg bg-teal-500/10 hover:bg-teal-500/20 text-teal-200 border border-teal-500/25 cursor-pointer disabled:opacity-50 transition">
             {{ safePreviewAssetId === selectedAsset.id && safePreviewData ? '收起静态预览' : (safePreviewLoading && safePreviewAssetId === selectedAsset.id ? '预览中…' : '安全静态预览') }}
           </button>
+          <button @click="openAssetGraph({ assetId: selectedAsset.id })" title="以当前资产为根展开关联图谱（查看共享 IP 旁站与通杀命中链路）" class="px-3 py-2 text-xs rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-200 border border-cyan-500/30 cursor-pointer">
+            关联图谱
+          </button>
           <button v-if="selectedAsset.scheme !== 'tcp'" @click="extractJSClues(selectedAsset)" :disabled="jsCluesLoadingId === selectedAsset.id" title="只读拉取首页同源应用 JS，提取敏感泄露、API 路由、云桶与隐藏子域" class="px-3 py-2 text-xs rounded-lg bg-indigo-500/10 hover:bg-indigo-500/20 text-indigo-200 border border-indigo-500/25 cursor-pointer disabled:opacity-50 transition">
             {{ jsCluesLoadingId === selectedAsset.id ? '分析 JS…' : '提取 JS 线索' }}
           </button>
@@ -3401,6 +3407,76 @@
           <button type="button" @click="submitBatchNotes" :disabled="batchWorking" class="px-4 py-2 text-xs font-semibold rounded-lg bg-emerald-400 hover:bg-emerald-300 disabled:opacity-50 text-emerald-950 cursor-pointer transition">
             {{ batchWorking ? '提交中…' : '确认应用' }}
           </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Root-Focused Asset Relationship Graph Modal (ECharts Force + Attack Chain Tree) -->
+    <div v-if="graphModalOpen" class="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-3 sm:p-5" @click.self="closeAssetGraph">
+      <div class="bg-[#0B0D12] border border-white/15 rounded-2xl w-full max-w-6xl h-[86vh] flex flex-col overflow-hidden shadow-2xl">
+        <div class="px-5 py-3.5 border-b border-white/[0.08] flex flex-wrap items-center justify-between gap-3 bg-[#10131A]">
+          <div class="min-w-0">
+            <div class="flex items-center gap-2">
+              <h3 class="text-sm font-semibold text-white truncate">资产关联图谱 · {{ graphData ? graphData.root_label : '加载中...' }}</h3>
+              <span v-if="graphData && graphData.truncated" class="px-2 py-0.5 text-[10px] rounded bg-amber-500/15 text-amber-300 border border-amber-500/30">已按优先度截断（可开启「仅看边缘」聚焦）</span>
+            </div>
+            <div v-if="graphData && graphData.stats" class="flex flex-wrap items-center gap-3 text-[11px] text-zinc-400 mt-1">
+              <span>展示资产 <b class="text-zinc-200 font-mono">{{ graphData.stats.assets || 0 }}</b></span>
+              <span>边缘资产 <b class="text-amber-300 font-mono">{{ graphData.stats.edge || 0 }}</b></span>
+              <span>关联 IP <b class="text-orange-300 font-mono">{{ graphData.stats.ips || 0 }}</b></span>
+              <span>通杀命中 <b class="text-rose-300 font-mono">{{ graphData.stats.watchlist_hits || 0 }}</b></span>
+            </div>
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            <div class="inline-flex rounded-lg bg-black/50 p-0.5 border border-white/10 text-xs">
+              <button @click="setGraphViewMode('force')" :class="graphViewMode === 'force' ? 'bg-cyan-500/20 text-cyan-200' : 'text-zinc-400 hover:text-zinc-200'" class="px-2.5 py-1 rounded-md cursor-pointer transition">关系图谱</button>
+              <button @click="setGraphViewMode('tree')" :class="graphViewMode === 'tree' ? 'bg-cyan-500/20 text-cyan-200' : 'text-zinc-400 hover:text-zinc-200'" class="px-2.5 py-1 rounded-md cursor-pointer transition">攻击链路树</button>
+            </div>
+            <select v-model.number="graphDepth" @change="loadAssetGraph()" class="field rounded-lg px-2 py-1 text-xs">
+              <option :value="1">深度 1 层</option>
+              <option :value="2">深度 2 层</option>
+              <option :value="3">深度 3 层</option>
+            </select>
+            <label v-if="!graphRootParams.assetId" class="inline-flex items-center gap-1.5 text-xs text-zinc-300 cursor-pointer select-none px-2 py-1 rounded-lg bg-white/[0.04] border border-white/10">
+              <input type="checkbox" v-model="graphEdgeOnly" @change="loadAssetGraph()" class="accent-amber-400" />
+              <span>仅边缘/命中</span>
+            </label>
+            <button @click="exportGraphPNG" :disabled="!graphData || graphLoading" class="px-2.5 py-1 text-xs rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-zinc-200 border border-white/10 cursor-pointer disabled:opacity-40">导出 PNG</button>
+            <button @click="closeAssetGraph" class="text-zinc-400 hover:text-white cursor-pointer text-sm px-1.5">✕</button>
+          </div>
+        </div>
+
+        <div class="relative flex-1 min-h-0 bg-[#0B0D12]">
+          <div v-if="graphLoading" class="absolute inset-0 flex items-center justify-center text-xs text-zinc-400 z-10 bg-black/40">正在构建关联拓扑...</div>
+          <div v-else-if="graphError" class="absolute inset-0 flex items-center justify-center text-xs text-rose-300 z-10">{{ graphError }}</div>
+          <div ref="graphCanvasEl" class="w-full h-full"></div>
+
+          <!-- Selected node floating action card -->
+          <div v-if="graphSelectedNode" class="absolute top-3 right-3 z-20 w-72 rounded-xl bg-[#11151D]/95 border border-white/15 p-3.5 shadow-2xl space-y-2 text-xs">
+            <div class="flex items-start justify-between gap-2">
+              <div class="min-w-0">
+                <div class="font-mono text-zinc-100 font-semibold break-all">{{ graphSelectedNode.name }}</div>
+                <div v-if="graphSelectedNode.value" class="text-[11px] text-zinc-400 mt-0.5 break-all">{{ graphSelectedNode.value }}</div>
+              </div>
+              <button @click="graphSelectedNode = null" class="text-zinc-500 hover:text-white cursor-pointer">✕</button>
+            </div>
+            <div v-if="graphSelectedNode.meta && graphSelectedNode.meta.tech" class="text-[11px] text-cyan-300/90 truncate">指纹: {{ graphSelectedNode.meta.tech }}</div>
+            <div v-if="graphSelectedNode.asset_id" class="flex items-center gap-2 pt-1">
+              <button @click="openAssetGraph({ assetId: graphSelectedNode.asset_id })" class="flex-1 px-2.5 py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-200 border border-cyan-500/30 cursor-pointer">设为根节点</button>
+              <button @click="openGraphNodeDetail(graphSelectedNode)" class="flex-1 px-2.5 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-200 border border-emerald-500/30 cursor-pointer">查看详情</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="px-5 py-2 border-t border-white/[0.06] bg-[#10131A] flex flex-wrap items-center justify-between gap-2 text-[11px] text-zinc-400">
+          <div class="flex flex-wrap items-center gap-3">
+            <span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-full bg-cyan-400"></span>学校/根域</span>
+            <span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-full bg-amber-400"></span>边缘资产</span>
+            <span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-full bg-emerald-400"></span>主干 Web</span>
+            <span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-full bg-orange-400"></span>共享 IP 枢纽</span>
+            <span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-full bg-rose-500"></span>通杀命中</span>
+          </div>
+          <span>滚轮缩放 · 拖拽平移 · 单击节点高亮一跳关联并下钻</span>
         </div>
       </div>
     </div>
