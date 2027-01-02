@@ -3605,7 +3605,9 @@ ${recentEvs.length ? recentEvs.map(ev => `<tr><td class="mono">${esc(formatShort
       eduSubView, eduDirType, eduDirProvince, eduDirQuery, eduDirHasDomainOnly, eduDirPage, eduDirItems, eduDirTotal, eduDirLibraryAll, monitoredSchoolNames, loadEduDirectory,
       showEduImportModal, eduImportText, eduImporting, handleEduImportFile, submitEduImport,
       resetBaseline, cleanupOfflineAssets, cleanupDB, downloadBackup, toggleAutoRefresh, manualRefresh,
-      dedupIPs, cleanTitle, copyText, scanAllTargets, cancelScan, toggleStar, toggleIgnore, saveNotes, captureShot, exportCSV, exportHTMLReport,
+      dedupIPs, cleanTitle, copyText,
+      mcpConfigJSON: JSON.stringify({ mcpServers: { 'zorvyn-monitor': { url: window.location.origin + '/mcp' } } }, null, 2),
+      scanAllTargets, cancelScan, toggleStar, toggleIgnore, saveNotes, captureShot, exportCSV, exportHTMLReport,
       refreshAll, openAssetDetail, saveSettings, sendDigestNow, triggerScan, deleteTarget,
       formatEventSummary, formatShortTime, formatFullTime, badgeClass, statusClass
     };

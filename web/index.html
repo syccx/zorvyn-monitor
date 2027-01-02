@@ -2802,6 +2802,18 @@
                     </div>
 
                     <div class="panel rounded-xl p-5 space-y-3 text-xs text-zinc-400">
+                      <div class="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <h3 class="text-sm font-semibold text-zinc-100">AI 助手 MCP 接入（Streamable HTTP）</h3>
+                          <p class="text-xs text-zinc-500 mt-0.5">基于标准 <code class="font-mono text-zinc-300">mcp-go</code> 内置 6 个工具，可直接接入 Antigravity / Cursor / Claude 查资产、通杀命中与触发巡检</p>
+                        </div>
+                        <button type="button" @click="copyText(mcpConfigJSON, '已复制 MCP 配置 JSON')" class="px-3 py-1.5 text-xs rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-200 border border-emerald-500/30 cursor-pointer transition shrink-0">复制 MCP 配置</button>
+                      </div>
+                      <pre class="rounded-lg bg-black/50 border border-white/[0.07] p-3 font-mono text-[11px] text-emerald-200/90 overflow-x-auto select-all">{{ mcpConfigJSON }}</pre>
+                      <div class="text-[11px] text-zinc-500">已开放工具：<code class="font-mono text-zinc-300">zorvyn_status</code> · <code class="font-mono text-zinc-300">zorvyn_list_targets</code> · <code class="font-mono text-zinc-300">zorvyn_search_assets</code> · <code class="font-mono text-zinc-300">zorvyn_watchlist_matches</code> · <code class="font-mono text-zinc-300">zorvyn_recent_events</code> · <code class="font-mono text-zinc-300">zorvyn_trigger_scan</code></div>
+                    </div>
+
+                    <div class="panel rounded-xl p-5 space-y-3 text-xs text-zinc-400">
                       <h3 class="text-sm font-semibold text-zinc-100">操作提示</h3>
                       <ul class="space-y-2 list-disc pl-4 leading-relaxed">
                         <li>快捷键：<kbd class="badge-kbd">1</kbd>–<kbd class="badge-kbd">6</kbd> 切换主导航，<kbd class="badge-kbd">Ctrl K</kbd> 全局资产搜索，<kbd class="badge-kbd">Esc</kbd> 关闭抽屉/弹窗。</li>

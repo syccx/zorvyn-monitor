@@ -103,6 +103,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/watchlist/probe", s.handleWatchlistProbeStart)
 	mux.HandleFunc("GET /api/watchlist/probe/status", s.handleWatchlistProbeStatus)
 	mux.HandleFunc("POST /api/watchlist/probe/cancel", s.handleWatchlistProbeCancel)
+	mux.Handle("/mcp", s.newMCPHandler())
 
 	mux.HandleFunc("GET /screenshots/{name}", s.handleServeScreenshot)
 	mux.HandleFunc("GET /screenshots/", func(w http.ResponseWriter, r *http.Request) {
@@ -165,6 +166,7 @@ func gzipMiddleware(next http.Handler) http.Handler {
 		if r.Method == http.MethodHead ||
 			!strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") ||
 			strings.HasPrefix(r.URL.Path, "/screenshots/") ||
+			strings.HasPrefix(r.URL.Path, "/mcp") ||
 			r.URL.Path == "/api/maintenance/backup" ||
 			hasCompressedExt(r.URL.Path) {
 			next.ServeHTTP(w, r)
