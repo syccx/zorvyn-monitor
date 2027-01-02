@@ -12,7 +12,9 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -258,6 +260,79 @@ func buildSignedPayload(webhookURL, secret, title, mdBody string, events []model
 	}
 }
 
+var disallowedWebhookPrefixes = func() []netip.Prefix {
+	cidrs := []string{
+		"0.0.0.0/8",          // "This network"
+		"100.64.0.0/10",      // CGNAT / Tailscale
+		"169.254.0.0/16",     // Link-local / Cloud Metadata
+		"192.0.2.0/24",       // TEST-NET-1
+		"198.18.0.0/15",      // Benchmarking / TUN Fake-IP
+		"198.51.100.0/24",    // TEST-NET-2
+		"203.0.113.0/24",     // TEST-NET-3
+		"224.0.0.0/4",        // Multicast
+		"240.0.0.0/4",        // Reserved
+		"100::/64",           // IPv6 Discard
+		"2001:db8::/32",      // IPv6 Documentation
+		"fc00::/7",           // IPv6 ULA
+		"fe80::/10",          // IPv6 Link-local
+		"ff00::/8",           // IPv6 Multicast
+	}
+	out := make([]netip.Prefix, 0, len(cidrs))
+	for _, c := range cidrs {
+		out = append(out, netip.MustParsePrefix(c))
+	}
+	return out
+}()
+
+func isDisallowedWebhookIP(ip net.IP) bool {
+	if ip == nil {
+		return true
+	}
+	if ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast() {
+		return true
+	}
+	addr, ok := netip.AddrFromSlice(ip)
+	if !ok {
+		return true
+	}
+	addr = addr.Unmap()
+	for _, pfx := range disallowedWebhookPrefixes {
+		if pfx.Contains(addr) {
+			return true
+		}
+	}
+	return false
+}
+
+var (
+	reRedactQuerySecret = regexp.MustCompile(`(?i)([?&](?:access_token|key|token|secret|sign|password)=)[^&\s"']+`)
+	reRedactFeishuHook  = regexp.MustCompile(`(?i)(/open-apis/bot/v2/hook/)[^\s"'?&]+`)
+	reRedactTelegramBot = regexp.MustCompile(`(?i)(/bot)[0-9]{5,}:[A-Za-z0-9_-]{10,}`)
+)
+
+// RedactSensitiveText masks webhook tokens, signing secrets, and bot tokens in error/log strings.
+func RedactSensitiveText(s string) string {
+	if s == "" {
+		return s
+	}
+	s = reRedactQuerySecret.ReplaceAllString(s, "${1}[REDACTED]")
+	s = reRedactFeishuHook.ReplaceAllString(s, "${1}[REDACTED]")
+	s = reRedactTelegramBot.ReplaceAllString(s, "${1}[REDACTED]")
+	return s
+}
+
+func redactErr(err error) error {
+	if err == nil {
+		return nil
+	}
+	orig := err.Error()
+	clean := RedactSensitiveText(orig)
+	if clean == orig {
+		return err
+	}
+	return errors.New(clean)
+}
+
 var (
 	notifyDialer     = &net.Dialer{Timeout: 8 * time.Second}
 	notifyHTTPClient = &http.Client{
@@ -276,7 +351,7 @@ var (
 					return nil, fmt.Errorf("webhook host lookup failed: %s", host)
 				}
 				for _, ip := range ips {
-					if ip.IP.IsLinkLocalUnicast() || ip.IP.IsLinkLocalMulticast() || ip.IP.IsUnspecified() || ip.IP.IsMulticast() {
+					if isDisallowedWebhookIP(ip.IP) {
 						return nil, fmt.Errorf("webhook endpoint resolved to disallowed address: %s", ip.IP.String())
 					}
 				}
@@ -340,7 +415,7 @@ func sendPayload(ctx context.Context, webhookURL, finalURL string, payload any) 
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := notifyHTTPClient.Do(req)
 	if err != nil {
-		return &retryableError{err: err, retry: ctx.Err() == nil}
+		return &retryableError{err: redactErr(err), retry: ctx.Err() == nil}
 	}
 	defer resp.Body.Close()
 	respBody, readErr := io.ReadAll(io.LimitReader(resp.Body, 64*1024))

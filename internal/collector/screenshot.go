@@ -10,6 +10,7 @@ import (
 	"image/jpeg"
 	"image/png"
 	"net"
+	"net/netip"
 	"net/url"
 	"os"
 	"os/exec"
@@ -21,6 +22,22 @@ import (
 // Global semaphore limits concurrent screenshot tabs/browsers to avoid resource exhaustion.
 // With the persistent CDP pool, 5 isolated incognito tabs consume less RAM than 3 separate processes.
 var screenshotSem = make(chan struct{}, 5)
+
+// screenshotBlockedPrefixes blocks IANA special-purpose / CGNAT (Tailscale) / cloud metadata / reserved
+// ranges while still allowing RFC1918 LAN targets for authorized intranet mapping checks.
+var screenshotBlockedPrefixes = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"),
+	netip.MustParsePrefix("100.64.0.0/10"),
+	netip.MustParsePrefix("169.254.0.0/16"),
+	netip.MustParsePrefix("198.18.0.0/15"),
+	netip.MustParsePrefix("224.0.0.0/4"),
+	netip.MustParsePrefix("240.0.0.0/4"),
+	netip.MustParsePrefix("100::/64"),
+	netip.MustParsePrefix("2001:db8::/32"),
+	netip.MustParsePrefix("fc00::/7"),
+	netip.MustParsePrefix("fe80::/10"),
+	netip.MustParsePrefix("ff00::/8"),
+}
 
 // ValidateScreenshotTarget rejects non-http(s) URLs and hosts resolving to loopback,
 // link-local (cloud metadata 169.254.169.254), or unspecified addresses. Private LAN
@@ -35,7 +52,18 @@ func ValidateScreenshotTarget(ctx context.Context, rawURL string) error {
 		return fmt.Errorf("不允许对本机回环地址截图")
 	}
 	isBlockedIP := func(ipObj net.IP) bool {
-		return ipObj.IsLoopback() || ipObj.IsLinkLocalUnicast() || ipObj.IsLinkLocalMulticast() || ipObj.IsUnspecified() || ipObj.IsInterfaceLocalMulticast()
+		if ipObj.IsLoopback() || ipObj.IsLinkLocalUnicast() || ipObj.IsLinkLocalMulticast() || ipObj.IsUnspecified() || ipObj.IsInterfaceLocalMulticast() || ipObj.IsMulticast() {
+			return true
+		}
+		if addr, ok := netip.AddrFromSlice(ipObj); ok {
+			addr = addr.Unmap()
+			for _, pfx := range screenshotBlockedPrefixes {
+				if pfx.Contains(addr) {
+					return true
+				}
+			}
+		}
+		return false
 	}
 	if ipObj := net.ParseIP(host); ipObj != nil {
 		if isBlockedIP(ipObj) {
